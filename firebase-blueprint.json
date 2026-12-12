@@ -1,8 +1,33 @@
 {
   "entities": {
+    "WorkspaceProfile": {
+      "title": "WorkspaceProfile",
+      "description": "Per-account workspace identity, settings, team members, and roles scoped privately to a single authenticated user.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "workspaceMode": { "type": "string", "enum": ["company", "freelancer"] },
+        "settings": { "type": "object" },
+        "teamMembers": { "type": "array" },
+        "studioRoles": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "workspaceName",
+        "workspaceMode",
+        "settings",
+        "teamMembers",
+        "studioRoles",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
     "Project": {
       "title": "Project",
-      "description": "A BriefReady client requirements project owned by an authenticated user in the fixed Vance Studio workspace.",
+      "description": "A BriefReady client requirements project owned by an authenticated user.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -171,6 +196,10 @@
     }
   },
   "firestore": {
+    "/users/{uid}/workspace/{docId}": {
+      "schema": { "$ref": "#/entities/WorkspaceProfile" },
+      "description": "Single per-account workspace profile document (docId == 'main') storing workspace identity, mode, settings, team members, and roles."
+    },
     "/projects/{projectId}": {
       "schema": { "$ref": "#/entities/Project" },
       "description": "Top-level collection of BriefReady projects scoped to their ownerId."

@@ -1,6 +1,7 @@
 /**
  * Phase 0 Payload-First Security TDD specification for BriefReady Firestore Rules.
- * Verifies the "Dirty Dozen" adversarial payloads against firestore.rules.
+ * Verifies adversarial payloads across projects and per-user workspace profiles
+ * against firestore.rules.
  */
 export interface AdversarialTestCase {
   id: string;
@@ -117,6 +118,89 @@ export const DIRTY_DOZEN_PAYLOADS: AdversarialTestCase[] = [
     path: '/projects/proj_meridian/requirements/req_1',
     auth: { uid: 'user_1', email_verified: true },
     payload: { title: 'A'.repeat(5000), category: 'client_approved' },
+    expectedResult: 'PERMISSION_DENIED',
+  },
+  {
+    id: 'WS-01',
+    name: 'Cross-Account Workspace Profile Read (PII Isolation)',
+    operation: 'get',
+    path: '/users/user_1/workspace/main',
+    auth: { uid: 'user_2', email_verified: true },
+    expectedResult: 'PERMISSION_DENIED',
+  },
+  {
+    id: 'WS-02',
+    name: 'Cross-Account Workspace Profile Update',
+    operation: 'update',
+    path: '/users/user_1/workspace/main',
+    auth: { uid: 'user_2', email_verified: true },
+    payload: { workspaceName: 'Hijacked Workspace' },
+    expectedResult: 'PERMISSION_DENIED',
+  },
+  {
+    id: 'WS-03',
+    name: 'Unverified Email Workspace Profile Create',
+    operation: 'create',
+    path: '/users/user_1/workspace/main',
+    auth: { uid: 'user_1', email_verified: false },
+    payload: { ownerId: 'user_1', workspaceName: 'Unverified Workspace', workspaceMode: 'company' },
+    expectedResult: 'PERMISSION_DENIED',
+  },
+  {
+    id: 'WS-04',
+    name: 'Workspace Profile Shadow Ghost Field Injection',
+    operation: 'update',
+    path: '/users/user_1/workspace/main',
+    auth: { uid: 'user_1', email_verified: true },
+    payload: { workspaceName: 'Valid Name', isAdmin: true },
+    expectedResult: 'PERMISSION_DENIED',
+  },
+  {
+    id: 'WS-05',
+    name: 'Workspace Profile Oversized Name (> 80 chars)',
+    operation: 'update',
+    path: '/users/user_1/workspace/main',
+    auth: { uid: 'user_1', email_verified: true },
+    payload: { workspaceName: 'W'.repeat(81) },
+    expectedResult: 'PERMISSION_DENIED',
+  },
+  {
+    id: 'WS-06',
+    name: 'Workspace Profile Oversized Team List (> 50 members)',
+    operation: 'update',
+    path: '/users/user_1/workspace/main',
+    auth: { uid: 'user_1', email_verified: true },
+    payload: {
+      teamMembers: Array.from({ length: 51 }, (_, idx) => ({
+        id: `mem_${idx}`,
+        name: `Member ${idx}`,
+        initials: 'MM',
+        role: 'Designer',
+        email: `m${idx}@example.com`,
+        avatarBg: '#E9F1FF',
+        avatarText: '#12324E',
+        isCollector: false,
+        status: 'active',
+        projectCount: 0,
+      })),
+    },
+    expectedResult: 'PERMISSION_DENIED',
+  },
+  {
+    id: 'WS-07',
+    name: 'Workspace Profile Invalid Field Type & Non-Main Doc ID',
+    operation: 'create',
+    path: '/users/user_1/workspace/extra',
+    auth: { uid: 'user_1', email_verified: true },
+    payload: { ownerId: 'user_1', workspaceName: 12345, settings: 'not-a-map' },
+    expectedResult: 'PERMISSION_DENIED',
+  },
+  {
+    id: 'WS-08',
+    name: 'Workspace Profile List Query Denied',
+    operation: 'list',
+    path: '/users/user_1/workspace',
+    auth: { uid: 'user_1', email_verified: true },
     expectedResult: 'PERMISSION_DENIED',
   },
 ];

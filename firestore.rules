@@ -41,6 +41,83 @@ service cloud.firestore {
     }
 
     // --- Validation Blueprints (Anti-Update-Gap) ---
+    function isValidWorkspaceSettings(s) {
+      return s is map &&
+        s.keys().hasAll([
+          'workspaceName', 'currency', 'dateFormat', 'defaultSections',
+          'companyName', 'unresolvedLabel', 'footerText'
+        ]) &&
+        s.keys().hasOnly([
+          'workspaceName', 'currency', 'dateFormat', 'defaultSections',
+          'companyName', 'unresolvedLabel', 'footerText'
+        ]) &&
+        s.workspaceName is string && s.workspaceName.size() >= 1 && s.workspaceName.size() <= 80 &&
+        s.currency in ['USD', 'EUR', 'GBP', 'CAD'] &&
+        s.dateFormat in ['MMM D, YYYY', 'DD/MM/YYYY', 'YYYY-MM-DD'] &&
+        s.defaultSections is list &&
+        s.defaultSections.size() >= 1 &&
+        s.defaultSections.size() <= 20 &&
+        s.defaultSections[0] is string &&
+        s.defaultSections[0].size() >= 1 &&
+        s.defaultSections[0].size() <= 80 &&
+        s.companyName is string && s.companyName.size() >= 1 && s.companyName.size() <= 120 &&
+        s.unresolvedLabel is string && s.unresolvedLabel.size() >= 1 && s.unresolvedLabel.size() <= 80 &&
+        s.footerText is string && s.footerText.size() <= 240;
+    }
+
+    function isValidTeamMember(m) {
+      return m is map &&
+        m.keys().hasAll([
+          'id', 'name', 'initials', 'role', 'email',
+          'avatarBg', 'avatarText', 'isCollector', 'status', 'projectCount'
+        ]) &&
+        m.keys().hasOnly([
+          'id', 'name', 'initials', 'role', 'email',
+          'avatarBg', 'avatarText', 'isCollector', 'status', 'projectCount', 'isSample'
+        ]) &&
+        isValidId(m.id) &&
+        m.name is string && m.name.size() >= 1 && m.name.size() <= 120 &&
+        m.initials is string && m.initials.size() >= 1 && m.initials.size() <= 4 &&
+        m.role is string && m.role.size() >= 1 && m.role.size() <= 80 &&
+        m.email is string && m.email.size() <= 254 &&
+        m.avatarBg is string && m.avatarBg.size() >= 1 && m.avatarBg.size() <= 20 &&
+        m.avatarText is string && m.avatarText.size() >= 1 && m.avatarText.size() <= 20 &&
+        m.isCollector is bool &&
+        m.status in ['active', 'invited'] &&
+        m.projectCount is int && m.projectCount >= 0 && m.projectCount <= 1000 &&
+        (!('isSample' in m) || m.isSample is bool);
+    }
+
+    function isValidWorkspaceProfile(data, uid) {
+      return data.keys().hasAll([
+          'ownerId', 'workspaceName', 'workspaceMode', 'settings',
+          'teamMembers', 'studioRoles', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'workspaceName', 'workspaceMode', 'settings',
+          'teamMembers', 'studioRoles', 'createdAt', 'updatedAt'
+        ]) &&
+        data.ownerId is string &&
+        data.ownerId == request.auth.uid &&
+        data.ownerId == uid &&
+        isValidId(data.ownerId) &&
+        data.workspaceName is string && data.workspaceName.size() >= 1 && data.workspaceName.size() <= 80 &&
+        data.workspaceMode in ['company', 'freelancer'] &&
+        isValidWorkspaceSettings(data.settings) &&
+        data.teamMembers is list &&
+        data.teamMembers.size() >= 1 &&
+        data.teamMembers.size() <= 50 &&
+        isValidTeamMember(data.teamMembers[0]) &&
+        data.studioRoles is list &&
+        data.studioRoles.size() >= 1 &&
+        data.studioRoles.size() <= 30 &&
+        data.studioRoles[0] is string &&
+        data.studioRoles[0].size() >= 1 &&
+        data.studioRoles[0].size() <= 80 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     function isValidProject(data, projectId) {
       return data.keys().hasAll([
           'id', 'ownerId', 'workspaceName', 'workspaceMode', 'name', 'clientName',
@@ -179,6 +256,50 @@ service cloud.firestore {
         data.customNotes is string && data.customNotes.size() <= 10000 &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
+    }
+
+    // --- Per-User Private Workspace Profile ---
+    match /users/{uid}/workspace/{docId} {
+      allow get: if isVerifiedUser() &&
+        isValidId(uid) &&
+        docId == 'main' &&
+        request.auth.uid == uid &&
+        (resource == null || existing().ownerId == request.auth.uid);
+
+      allow list: if false;
+
+      allow create: if isVerifiedUser() &&
+        isValidId(uid) &&
+        docId == 'main' &&
+        request.auth.uid == uid &&
+        isValidWorkspaceProfile(incoming(), uid) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser() &&
+        isValidId(uid) &&
+        docId == 'main' &&
+        request.auth.uid == uid &&
+        isValidWorkspaceProfile(incoming(), uid) &&
+        existing().ownerId == request.auth.uid &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          incoming().diff(existing()).affectedKeys().hasOnly(['workspaceMode', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['workspaceName', 'settings', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['teamMembers', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['studioRoles', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'workspaceName', 'workspaceMode', 'settings', 'teamMembers', 'studioRoles', 'updatedAt'
+          ])
+        );
+
+      allow delete: if isVerifiedUser() &&
+        isValidId(uid) &&
+        docId == 'main' &&
+        request.auth.uid == uid &&
+        existing().ownerId == request.auth.uid;
     }
 
     // --- Projects Collection ---
