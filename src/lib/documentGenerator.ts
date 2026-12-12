@@ -1,7 +1,6 @@
 import {
   DEFAULT_WORKSPACE_SETTINGS,
   getMemberById,
-  VANCE_STUDIO_MEMBERS,
   type Project,
   type ProjectDocument,
   type Requirement,
@@ -212,7 +211,7 @@ export function generateProjectDocumentDraft({
   requirements,
   document,
   settings,
-  members = VANCE_STUDIO_MEMBERS,
+  members = [],
 }: GenerateDocumentParams): GeneratedDocumentDraft {
   const unresolvedLabel =
     cleanText(settings?.unresolvedLabel) || DEFAULT_WORKSPACE_SETTINGS.unresolvedLabel;

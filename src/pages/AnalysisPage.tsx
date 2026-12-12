@@ -24,6 +24,7 @@ import type {
   RequirementCategory,
   Section,
   Source,
+  StudioMember,
   UpdateRequirementInput,
 } from '../lib/types';
 
@@ -32,6 +33,7 @@ interface AnalysisPageProps {
   sources: Source[];
   sections: Section[];
   requirements: Requirement[];
+  members?: StudioMember[];
   onAddRequirement: (input: CreateRequirementInput) => Promise<void>;
   onUpdateRequirement: (requirementId: string, patch: UpdateRequirementInput) => Promise<void>;
   onDeleteRequirement: (requirementId: string) => Promise<void>;
@@ -153,6 +155,7 @@ export const AnalysisPage: React.FC<AnalysisPageProps> = ({
   sources,
   sections,
   requirements,
+  members = [],
   onAddRequirement,
   onUpdateRequirement,
   onDeleteRequirement,
@@ -628,6 +631,7 @@ export const AnalysisPage: React.FC<AnalysisPageProps> = ({
           mode="create"
           sections={sections}
           sources={sources}
+          members={members}
           workspaceMode={project.workspaceMode}
           onClose={() => setCreateOpen(false)}
           onSave={async (payload) => {
@@ -643,6 +647,7 @@ export const AnalysisPage: React.FC<AnalysisPageProps> = ({
           initialRequirement={editingReq}
           sections={sections}
           sources={sources}
+          members={members}
           workspaceMode={project.workspaceMode}
           onClose={() => setEditingReq(null)}
           onSave={async (payload) => {

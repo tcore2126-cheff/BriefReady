@@ -7,6 +7,7 @@ import {
   FileText,
   FileUp,
   FileVideo,
+  HardDrive,
   Info,
   Loader2,
   MessageSquareText,
@@ -17,6 +18,11 @@ import {
 } from 'lucide-react';
 import { AnalysisStatusBadge, SourceStatusBadge } from '../components/StatusBadges';
 import { ingestAudioFile, ingestPdfFile, MAX_INGEST_BYTES } from '../lib/api';
+import {
+  downloadDriveFile,
+  DriveApiError,
+  openGoogleDrivePicker,
+} from '../lib/googleDrive';
 import type {
   AnalysisRunState,
   CreateSourceInput,
@@ -31,6 +37,9 @@ interface SourcesPageProps {
   sources: Source[];
   requirementCount: number;
   analysisState: AnalysisRunState;
+  isGoogleSignedIn: boolean;
+  getDriveAccessToken: () => string | null;
+  onReconnectDrive: () => Promise<string | null>;
   onAddSource: (input: CreateSourceInput) => Promise<Source | null>;
   onUpdateSource: (
     sourceId: string,
@@ -107,6 +116,9 @@ export const SourcesPage: React.FC<SourcesPageProps> = ({
   sources,
   requirementCount,
   analysisState,
+  isGoogleSignedIn,
+  getDriveAccessToken,
+  onReconnectDrive,
   onAddSource,
   onUpdateSource,
   onDeleteSource,
@@ -124,6 +136,13 @@ export const SourcesPage: React.FC<SourcesPageProps> = ({
   const [busySourceIds, setBusySourceIds] = useState<Set<string>>(new Set());
   const [error, setError] = useState<string | null>(null);
   const [expandedSourceId, setExpandedSourceId] = useState<string | null>(null);
+
+  // Google Drive import state
+  const [driveImporting, setDriveImporting] = useState(false);
+  const [driveNotice, setDriveNotice] = useState<string | null>(null);
+  const [driveError, setDriveError] = useState<string | null>(null);
+  const [driveNeedsReconnect, setDriveNeedsReconnect] = useState(false);
+  const [driveReconnecting, setDriveReconnecting] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   // Retain raw File objects in memory for independent retry without re-picking
@@ -147,6 +166,9 @@ export const SourcesPage: React.FC<SourcesPageProps> = ({
     setDuration('');
     setSelectedFile(null);
     setError(null);
+    setDriveNotice(null);
+    setDriveError(null);
+    setDriveNeedsReconnect(false);
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
@@ -229,7 +251,7 @@ export const SourcesPage: React.FC<SourcesPageProps> = ({
           meta: {
             ...source.meta,
             pages: `${result.pageCount} ${result.pageCount === 1 ? 'page' : 'pages'}`,
-            sourceLabel: 'PDF',
+            sourceLabel: source.meta.sourceLabel === 'Google Drive' ? 'Google Drive' : 'PDF',
             errorMessage: null,
           },
         });
@@ -241,7 +263,7 @@ export const SourcesPage: React.FC<SourcesPageProps> = ({
           meta: {
             ...source.meta,
             duration: result.lastTimestamp ?? source.meta.duration ?? null,
-            sourceLabel: 'Audio',
+            sourceLabel: source.meta.sourceLabel === 'Google Drive' ? 'Google Drive' : 'Audio',
             errorMessage: null,
           },
         });
@@ -257,6 +279,123 @@ export const SourcesPage: React.FC<SourcesPageProps> = ({
       }).catch(() => undefined);
     } finally {
       setSourceBusy(source.id, false);
+    }
+  };
+
+  const runDriveImportWithToken = async (accessToken: string) => {
+    setDriveError(null);
+    setDriveNotice(null);
+    setDriveNeedsReconnect(false);
+    setDriveImporting(true);
+    try {
+      const outcome = await openGoogleDrivePicker(accessToken);
+      if (outcome.status === 'cancelled') {
+        setDriveNotice('Google Drive picker closed without selecting a file.');
+        return;
+      }
+
+      const downloaded = await downloadDriveFile(accessToken, outcome.file);
+
+      if ('file' in downloaded) {
+        const sourceType: SourceType = downloaded.kind === 'pdf' ? 'file' : 'audio';
+        const input: CreateSourceInput = {
+          type: sourceType,
+          name: downloaded.fileName,
+          status: 'uploaded',
+          text: '',
+          meta: {
+            fileName: downloaded.fileName,
+            fileSize: formatBytes(downloaded.sizeBytes),
+            duration: null,
+            sourceLabel: 'Google Drive',
+            errorMessage: null,
+          },
+        };
+        const validationError = validateSourceInput(input);
+        if (validationError) {
+          setDriveError(validationError);
+          return;
+        }
+        const created = await onAddSource(input);
+        if (created) {
+          fileCacheRef.current.set(created.id, downloaded.file);
+          void runGeminiIngest(created, downloaded.file);
+        }
+      } else {
+        const input: CreateSourceInput = {
+          type: 'text',
+          name: downloaded.fileName,
+          status: 'ready',
+          text: downloaded.text,
+          meta: {
+            fileName: downloaded.fileName,
+            fileSize: formatBytes(downloaded.sizeBytes),
+            channel: 'Google Drive',
+            sourceLabel: 'Google Drive',
+            errorMessage: null,
+          },
+        };
+        const validationError = validateSourceInput(input);
+        if (validationError) {
+          setDriveError(validationError);
+          return;
+        }
+        await onAddSource(input);
+      }
+    } catch (err) {
+      if (err instanceof DriveApiError) {
+        if (
+          err.code === 'token_missing' ||
+          err.code === 'token_expired' ||
+          err.code === 'forbidden'
+        ) {
+          setDriveNeedsReconnect(true);
+        }
+        setDriveError(err.message);
+      } else {
+        setDriveError(
+          err instanceof Error ? err.message : 'Could not import file from Google Drive.'
+        );
+      }
+    } finally {
+      setDriveImporting(false);
+    }
+  };
+
+  const handleImportFromDrive = async () => {
+    if (!isGoogleSignedIn) return;
+    setError(null);
+    setDriveError(null);
+    setDriveNotice(null);
+    const token = getDriveAccessToken();
+    if (!token) {
+      setDriveNeedsReconnect(true);
+      setDriveError('Google Drive authorization is needed to open the file picker.');
+      return;
+    }
+    await runDriveImportWithToken(token);
+  };
+
+  const handleReconnectAndImport = async () => {
+    setDriveReconnecting(true);
+    setDriveError(null);
+    setDriveNotice(null);
+    try {
+      const freshToken = await onReconnectDrive();
+      if (!freshToken) {
+        setDriveNeedsReconnect(true);
+        setDriveError('Google Drive authorization was not granted. Please try again.');
+        return;
+      }
+      setDriveNeedsReconnect(false);
+      await runDriveImportWithToken(freshToken);
+    } catch (err) {
+      setDriveNeedsReconnect(true);
+      setDriveError(
+        err instanceof Error ? err.message : 'Could not reconnect Google Drive.'
+      );
+    } finally {
+      setDriveReconnecting(false);
     }
   };
 
@@ -516,47 +655,116 @@ export const SourcesPage: React.FC<SourcesPageProps> = ({
                   )}
                 </div>
 
-                {/* File / Audio Upload Dropzone */}
+                {/* File / Audio Upload Dropzone (+ Google Drive import beside local upload in Files mode) */}
                 {(activeMode === 'file' || activeMode === 'audio') && (
                   <div className="space-y-3">
                     <div
-                      onClick={() => fileInputRef.current?.click()}
-                      className="border-2 border-dashed border-outline-strong/80 hover:border-primary/60 rounded-lg p-6 text-center bg-background/60 cursor-pointer transition-colors"
+                      className={
+                        activeMode === 'file' ? 'grid grid-cols-12 gap-3 items-stretch' : ''
+                      }
                     >
-                      <input
-                        ref={fileInputRef}
-                        type="file"
-                        accept={
-                          activeMode === 'file'
-                            ? '.pdf,.txt,.md,.csv,application/pdf,text/plain'
-                            : 'audio/*,.m4a,.mp3,.wav,.ogg,.webm,.aac,.flac'
-                        }
-                        onChange={handleFileChange}
-                        className="hidden"
-                      />
-                      <div className="w-10 h-10 rounded-md bg-surface border border-outline flex items-center justify-center mx-auto mb-2.5 text-primary">
-                        {activeModeConfig.icon}
-                      </div>
-                      {selectedFile ? (
-                        <div>
-                          <p className="text-title-md text-on-surface">{selectedFile.name}</p>
-                          <p className="text-label-sm text-secondary-text mt-0.5">
-                            {formatBytes(selectedFile.size)} · Click to choose another file
-                          </p>
+                      <div
+                        onClick={() => fileInputRef.current?.click()}
+                        className={`${
+                          activeMode === 'file' ? 'col-span-7' : ''
+                        } border-2 border-dashed border-outline-strong/80 hover:border-primary/60 rounded-lg p-6 text-center bg-background/60 cursor-pointer transition-colors flex flex-col items-center justify-center`}
+                      >
+                        <input
+                          ref={fileInputRef}
+                          type="file"
+                          accept={
+                            activeMode === 'file'
+                              ? '.pdf,.txt,.md,.csv,application/pdf,text/plain'
+                              : 'audio/*,.m4a,.mp3,.wav,.ogg,.webm,.aac,.flac'
+                          }
+                          onChange={handleFileChange}
+                          className="hidden"
+                        />
+                        <div className="w-10 h-10 rounded-md bg-surface border border-outline flex items-center justify-center mx-auto mb-2.5 text-primary">
+                          {activeModeConfig.icon}
                         </div>
-                      ) : (
-                        <div>
-                          <p className="text-title-md text-on-surface">
-                            Click to choose a {activeMode === 'file' ? 'PDF or text' : 'audio'} file
-                          </p>
-                          <p className="text-label-sm text-secondary-text mt-0.5">
-                            {activeMode === 'file'
-                              ? 'PDF (native Gemini extraction with [Page N]), TXT, MD, or CSV · Max 20 MB'
-                              : 'MP3, M4A, WAV, OGG, WEBM, AAC, or FLAC · Max 20 MB'}
-                          </p>
+                        {selectedFile ? (
+                          <div>
+                            <p className="text-title-md text-on-surface">{selectedFile.name}</p>
+                            <p className="text-label-sm text-secondary-text mt-0.5">
+                              {formatBytes(selectedFile.size)} · Click to choose another file
+                            </p>
+                          </div>
+                        ) : (
+                          <div>
+                            <p className="text-title-md text-on-surface">
+                              Click to choose a {activeMode === 'file' ? 'PDF or text' : 'audio'} file
+                            </p>
+                            <p className="text-label-sm text-secondary-text mt-0.5">
+                              {activeMode === 'file'
+                                ? 'PDF (native Gemini extraction), TXT, MD, or CSV · Max 20 MB'
+                                : 'MP3, M4A, WAV, OGG, WEBM, AAC, or FLAC · Max 20 MB'}
+                            </p>
+                          </div>
+                        )}
+                      </div>
+
+                      {activeMode === 'file' && (
+                        <div className="col-span-5 rounded-lg border border-outline bg-surface-secondary/45 p-5 flex flex-col items-center justify-center text-center gap-2.5">
+                          <div className="w-10 h-10 rounded-md bg-surface border border-outline flex items-center justify-center text-primary">
+                            <HardDrive className="w-4 h-4" />
+                          </div>
+                          <div>
+                            <p className="text-title-md text-on-surface">Google Drive</p>
+                            <p className="text-label-sm text-secondary-text mt-0.5">
+                              PDF, audio, Google Docs, or plain text · Max 20 MB
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={!isGoogleSignedIn || driveImporting || driveReconnecting}
+                            onClick={() => void handleImportFromDrive()}
+                            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-md bg-surface border border-outline-strong text-label-md text-on-surface hover:bg-surface-secondary transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                          >
+                            {driveImporting ? (
+                              <>
+                                <Loader2 className="w-3.5 h-3.5 animate-spin text-primary" />
+                                <span>Importing…</span>
+                              </>
+                            ) : (
+                              <span>Import from Google Drive</span>
+                            )}
+                          </button>
+                          {!isGoogleSignedIn && (
+                            <p className="text-label-sm text-secondary-text">
+                              Sign in with Google to use Drive
+                            </p>
+                          )}
                         </div>
                       )}
                     </div>
+
+                    {activeMode === 'file' && driveNotice && (
+                      <div className="flex items-center gap-2 p-2.5 rounded-md bg-surface-secondary/70 border border-outline text-label-md text-on-surface-secondary">
+                        <Info className="w-4 h-4 text-primary shrink-0" />
+                        <span>{driveNotice}</span>
+                      </div>
+                    )}
+
+                    {activeMode === 'file' && driveError && (
+                      <div className="flex items-center justify-between gap-3 p-3 rounded-md bg-error-bg border border-error/25 text-on-error-bg text-body-sm">
+                        <div className="flex items-start gap-2 min-w-0">
+                          <AlertCircle className="w-4 h-4 text-error shrink-0 mt-0.5" />
+                          <span>{driveError}</span>
+                        </div>
+                        {driveNeedsReconnect && isGoogleSignedIn && (
+                          <button
+                            type="button"
+                            disabled={driveReconnecting}
+                            onClick={() => void handleReconnectAndImport()}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-sm bg-surface border border-error/30 text-label-sm text-on-error-bg hover:bg-error-bg cursor-pointer shrink-0 disabled:opacity-50"
+                          >
+                            {driveReconnecting && <Loader2 className="w-3 h-3 animate-spin" />}
+                            <span>Reconnect Drive</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
 
                     {activeMode === 'audio' && (
                       <div className="w-52">
@@ -692,15 +900,22 @@ export const SourcesPage: React.FC<SourcesPageProps> = ({
                             {sourceIcon(src.type)}
                           </div>
                           <div className="min-w-0">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setExpandedSourceId(isExpanded ? null : src.id)
-                              }
-                              className="text-title-md text-on-surface hover:text-primary text-left truncate block max-w-full cursor-pointer"
-                            >
-                              {src.name}
-                            </button>
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedSourceId(isExpanded ? null : src.id)
+                                }
+                                className="text-title-md text-on-surface hover:text-primary text-left truncate block max-w-full cursor-pointer"
+                              >
+                                {src.name}
+                              </button>
+                              {src.meta.sourceLabel === 'Google Drive' && (
+                                <span className="inline-flex items-center px-1.5 py-0.5 rounded-sm bg-primary-container/60 border border-primary/20 text-on-primary-container text-label-sm shrink-0">
+                                  Drive
+                                </span>
+                              )}
+                            </div>
                             <div className="text-label-sm text-secondary-text flex items-center gap-2 mt-0.5 flex-wrap">
                               <span className="capitalize">{src.type}</span>
                               {src.meta.fileSize && <span>· {src.meta.fileSize}</span>}

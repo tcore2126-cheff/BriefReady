@@ -304,11 +304,13 @@ export async function buildDocxBlob(
   settings: Partial<WorkspaceSettings> = {}
 ): Promise<Blob> {
   const companyName =
-    settings.companyName?.trim() || DEFAULT_WORKSPACE_SETTINGS.companyName;
+    settings.companyName?.trim() ||
+    settings.workspaceName?.trim() ||
+    DEFAULT_WORKSPACE_SETTINGS.companyName;
   const unresolvedLabel =
     settings.unresolvedLabel?.trim() || DEFAULT_WORKSPACE_SETTINGS.unresolvedLabel;
   const footerText =
-    settings.footerText?.trim() || DEFAULT_WORKSPACE_SETTINGS.footerText;
+    settings.footerText?.trim() || `Prepared by ${companyName} · Requirements specification`;
   const dateLabel = formatDocumentDate(
     new Date(),
     settings.dateFormat ?? DEFAULT_WORKSPACE_SETTINGS.dateFormat
@@ -648,20 +650,24 @@ export async function buildDocxBlob(
   return Packer.toBlob(doc);
 }
 
-export async function exportDocumentToDocx(
-  draft: GeneratedDocumentDraft,
-  settings: Partial<WorkspaceSettings> = {}
-): Promise<void> {
-  const blob = await buildDocxBlob(draft, settings);
+export function getDocxFileName(draft: GeneratedDocumentDraft): string {
   const safeFileSlug =
     (draft.projectTitle || 'project')
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/^-|-$/g, '') || 'project';
+  return `${safeFileSlug}-requirements.docx`;
+}
+
+export async function exportDocumentToDocx(
+  draft: GeneratedDocumentDraft,
+  settings: Partial<WorkspaceSettings> = {}
+): Promise<void> {
+  const blob = await buildDocxBlob(draft, settings);
   const url = URL.createObjectURL(blob);
   const link = window.document.createElement('a');
   link.href = url;
-  link.download = `${safeFileSlug}-requirements.docx`;
+  link.download = getDocxFileName(draft);
   window.document.body.appendChild(link);
   link.click();
   window.document.body.removeChild(link);

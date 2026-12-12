@@ -24,7 +24,6 @@ import {
 } from '../components/StatusBadges';
 import {
   getMemberById,
-  VANCE_STUDIO_MEMBERS,
   type CreateRequirementInput,
   type Project,
   type Requirement,
@@ -62,7 +61,7 @@ export const SectionsPage: React.FC<SectionsPageProps> = ({
   sources,
   sections,
   requirements,
-  members = VANCE_STUDIO_MEMBERS,
+  members = [],
   subView,
   onChangeSubView,
   onAddSection,

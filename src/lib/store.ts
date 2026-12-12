@@ -16,7 +16,11 @@ import {
 import { db, handleFirestoreError, OperationType } from './firebase';
 import { createMeridianSampleBundle } from './sampleData';
 import {
-  FIXED_WORKSPACE_NAME,
+  DEFAULT_STUDIO_ROLES,
+  DEFAULT_WORKSPACE_NAME,
+  buildDefaultWorkspaceSettings,
+  buildDemoWorkspaceProfile,
+  buildNewUserWorkspaceProfile,
   type CreateProjectInput,
   type CreateRequirementInput,
   type CreateSourceInput,
@@ -26,11 +30,19 @@ import {
   type Requirement,
   type Section,
   type Source,
+  type StudioMember,
   type UpdateRequirementInput,
+  type UpdateWorkspaceProfileInput,
   type WorkspaceMode,
+  type WorkspaceProfile,
+  type WorkspaceUserSeed,
 } from './types';
 import {
+  SCHEMA_LIMITS,
   generateSafeId,
+  sanitizeStudioRoles,
+  sanitizeTeamMembers,
+  sanitizeWorkspaceSettings,
   validateDocumentPatch,
   validateProjectInput,
   validateRequirementInput,
@@ -44,6 +56,9 @@ import {
  */
 export interface IBriefReadyStore {
   readonly mode: 'firestore' | 'memory';
+  getOrCreateWorkspaceProfile(user: WorkspaceUserSeed): Promise<WorkspaceProfile>;
+  updateWorkspaceProfile(patch: UpdateWorkspaceProfileInput): Promise<void>;
+
   listProjects(): Promise<Project[]>;
   getProjectBundle(projectId: string): Promise<ProjectBundle | null>;
   createProject(input: CreateProjectInput): Promise<ProjectBundle>;
@@ -52,7 +67,10 @@ export interface IBriefReadyStore {
     patch: Partial<Pick<Project, 'name' | 'clientName' | 'description' | 'workspaceMode' | 'status'>>
   ): Promise<void>;
   deleteProject(projectId: string): Promise<void>;
-  loadSampleProject(workspaceMode: WorkspaceMode): Promise<ProjectBundle>;
+  loadSampleProject(
+    workspaceMode: WorkspaceMode,
+    options?: { workspaceName?: string; ownerAssigneeId?: string }
+  ): Promise<ProjectBundle>;
 
   addSource(projectId: string, input: CreateSourceInput): Promise<Source>;
   updateSource(
@@ -127,6 +145,140 @@ export class FirestoreBriefReadyStore implements IBriefReadyStore {
     return db;
   }
 
+  async getOrCreateWorkspaceProfile(user: WorkspaceUserSeed): Promise<WorkspaceProfile> {
+    const firestore = this.getDb();
+    const profilePath = `users/${this.ownerId}/workspace/main`;
+    const ref = doc(firestore, profilePath);
+
+    try {
+      const snap = await getDoc(ref);
+      if (snap.exists()) {
+        const data = snap.data();
+        const fallback = buildNewUserWorkspaceProfile({ ...user, uid: this.ownerId });
+        const workspaceName =
+          typeof data.workspaceName === 'string' && data.workspaceName.trim().length > 0
+            ? data.workspaceName.trim().slice(0, SCHEMA_LIMITS.workspaceNameMax)
+            : fallback.workspaceName;
+        const workspaceMode: WorkspaceMode =
+          data.workspaceMode === 'freelancer' ? 'freelancer' : 'company';
+        const rawSettings =
+          data.settings && typeof data.settings === 'object'
+            ? (data.settings as Partial<WorkspaceProfile['settings']>)
+            : {};
+        const defaultSettings = buildDefaultWorkspaceSettings(workspaceName);
+        const settings = sanitizeWorkspaceSettings({
+          workspaceName:
+            typeof rawSettings.workspaceName === 'string' && rawSettings.workspaceName.trim()
+              ? rawSettings.workspaceName
+              : workspaceName,
+          currency: rawSettings.currency ?? defaultSettings.currency,
+          dateFormat: rawSettings.dateFormat ?? defaultSettings.dateFormat,
+          defaultSections: Array.isArray(rawSettings.defaultSections)
+            ? rawSettings.defaultSections
+            : defaultSettings.defaultSections,
+          companyName:
+            typeof rawSettings.companyName === 'string' && rawSettings.companyName.trim()
+              ? rawSettings.companyName
+              : defaultSettings.companyName,
+          unresolvedLabel:
+            typeof rawSettings.unresolvedLabel === 'string' && rawSettings.unresolvedLabel.trim()
+              ? rawSettings.unresolvedLabel
+              : defaultSettings.unresolvedLabel,
+          footerText:
+            typeof rawSettings.footerText === 'string'
+              ? rawSettings.footerText
+              : defaultSettings.footerText,
+        });
+        const rawMembers = Array.isArray(data.teamMembers)
+          ? sanitizeTeamMembers(data.teamMembers as StudioMember[])
+          : [];
+        const teamMembers = rawMembers.length > 0 ? rawMembers : fallback.teamMembers;
+        const studioRoles = Array.isArray(data.studioRoles)
+          ? sanitizeStudioRoles(data.studioRoles as string[])
+          : [...DEFAULT_STUDIO_ROLES];
+
+        return {
+          ownerId: this.ownerId,
+          workspaceName,
+          workspaceMode,
+          settings,
+          teamMembers,
+          studioRoles,
+          createdAt: toIsoString(data.createdAt),
+          updatedAt: toIsoString(data.updatedAt),
+        };
+      }
+
+      const initial = buildNewUserWorkspaceProfile({ ...user, uid: this.ownerId });
+      const cleanSettings = sanitizeWorkspaceSettings(initial.settings);
+      const cleanMembers = sanitizeTeamMembers(initial.teamMembers);
+      const cleanRoles = sanitizeStudioRoles(initial.studioRoles);
+
+      await setDoc(ref, {
+        ownerId: this.ownerId,
+        workspaceName: cleanSettings.workspaceName,
+        workspaceMode: initial.workspaceMode,
+        settings: cleanSettings,
+        teamMembers: cleanMembers,
+        studioRoles: cleanRoles,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      return {
+        ...initial,
+        workspaceName: cleanSettings.workspaceName,
+        settings: cleanSettings,
+        teamMembers: cleanMembers,
+        studioRoles: cleanRoles,
+      };
+    } catch (error) {
+      handleFirestoreError(error, OperationType.GET, profilePath);
+    }
+  }
+
+  async updateWorkspaceProfile(patch: UpdateWorkspaceProfileInput): Promise<void> {
+    const firestore = this.getDb();
+    const profilePath = `users/${this.ownerId}/workspace/main`;
+    const cleanPatch: Record<string, unknown> = {
+      updatedAt: serverTimestamp(),
+    };
+
+    if (patch.workspaceName !== undefined) {
+      const trimmed = patch.workspaceName.trim().slice(0, SCHEMA_LIMITS.workspaceNameMax);
+      if (!trimmed) {
+        throw new Error('Workspace name is required.');
+      }
+      cleanPatch.workspaceName = trimmed;
+    }
+    if (patch.workspaceMode !== undefined) {
+      cleanPatch.workspaceMode = patch.workspaceMode === 'freelancer' ? 'freelancer' : 'company';
+    }
+    if (patch.settings !== undefined) {
+      const cleanSettings = sanitizeWorkspaceSettings(patch.settings);
+      cleanPatch.settings = cleanSettings;
+      if (cleanPatch.workspaceName === undefined) {
+        cleanPatch.workspaceName = cleanSettings.workspaceName;
+      }
+    }
+    if (patch.teamMembers !== undefined) {
+      const cleanMembers = sanitizeTeamMembers(patch.teamMembers);
+      if (cleanMembers.length === 0) {
+        throw new Error('Workspace must have at least one team member.');
+      }
+      cleanPatch.teamMembers = cleanMembers;
+    }
+    if (patch.studioRoles !== undefined) {
+      cleanPatch.studioRoles = sanitizeStudioRoles(patch.studioRoles);
+    }
+
+    try {
+      await updateDoc(doc(firestore, profilePath), cleanPatch);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, profilePath);
+    }
+  }
+
   private async syncProjectCounts(projectId: string): Promise<void> {
     const firestore = this.getDb();
     const sourcesPath = `projects/${projectId}/sources`;
@@ -179,7 +331,7 @@ export class FirestoreBriefReadyStore implements IBriefReadyStore {
         const data = d.data();
         return {
           id: String(data.id ?? d.id),
-          workspaceName: String(data.workspaceName ?? FIXED_WORKSPACE_NAME),
+          workspaceName: String(data.workspaceName ?? DEFAULT_WORKSPACE_NAME),
           workspaceMode: data.workspaceMode === 'freelancer' ? 'freelancer' : 'company',
           name: String(data.name ?? ''),
           clientName: String(data.clientName ?? ''),
@@ -319,7 +471,7 @@ export class FirestoreBriefReadyStore implements IBriefReadyStore {
 
       const project: Project = {
         id: String(pData.id ?? projectId),
-        workspaceName: String(pData.workspaceName ?? FIXED_WORKSPACE_NAME),
+        workspaceName: String(pData.workspaceName ?? DEFAULT_WORKSPACE_NAME),
         workspaceMode: pData.workspaceMode === 'freelancer' ? 'freelancer' : 'company',
         name: String(pData.name ?? ''),
         clientName: String(pData.clientName ?? ''),
@@ -374,12 +526,15 @@ export class FirestoreBriefReadyStore implements IBriefReadyStore {
       updatedAt: now,
     };
 
+    const workspaceName =
+      input.workspaceName?.trim().slice(0, SCHEMA_LIMITS.workspaceNameMax) || DEFAULT_WORKSPACE_NAME;
+
     try {
       // Create parent project doc first so subcollection Master Gate rules see parent existence
       await setDoc(doc(firestore, projectPath), {
         id: projectId,
         ownerId: this.ownerId,
-        workspaceName: FIXED_WORKSPACE_NAME,
+        workspaceName,
         workspaceMode: input.workspaceMode,
         name: input.name.trim(),
         clientName: input.clientName.trim(),
@@ -428,7 +583,7 @@ export class FirestoreBriefReadyStore implements IBriefReadyStore {
     return {
       project: {
         id: projectId,
-        workspaceName: FIXED_WORKSPACE_NAME,
+        workspaceName,
         workspaceMode: input.workspaceMode,
         name: input.name.trim(),
         clientName: input.clientName.trim(),
@@ -499,9 +654,12 @@ export class FirestoreBriefReadyStore implements IBriefReadyStore {
     }
   }
 
-  async loadSampleProject(workspaceMode: WorkspaceMode): Promise<ProjectBundle> {
+  async loadSampleProject(
+    workspaceMode: WorkspaceMode,
+    options?: { workspaceName?: string; ownerAssigneeId?: string }
+  ): Promise<ProjectBundle> {
     const firestore = this.getDb();
-    const bundle = createMeridianSampleBundle(workspaceMode);
+    const bundle = createMeridianSampleBundle(workspaceMode, options);
     const projectId = bundle.project.id;
     const projectPath = `projects/${projectId}`;
 
@@ -892,9 +1050,42 @@ export class FirestoreBriefReadyStore implements IBriefReadyStore {
 export class InMemoryBriefReadyStore implements IBriefReadyStore {
   readonly mode = 'memory' as const;
   private bundles = new Map<string, ProjectBundle>();
+  private profile: WorkspaceProfile = buildDemoWorkspaceProfile();
 
   private clone<T>(data: T): T {
     return JSON.parse(JSON.stringify(data));
+  }
+
+  async getOrCreateWorkspaceProfile(_user: WorkspaceUserSeed): Promise<WorkspaceProfile> {
+    return this.clone(this.profile);
+  }
+
+  async updateWorkspaceProfile(patch: UpdateWorkspaceProfileInput): Promise<void> {
+    const now = new Date().toISOString();
+    const nextSettings = patch.settings
+      ? sanitizeWorkspaceSettings(patch.settings)
+      : this.profile.settings;
+    const nextWorkspaceName =
+      patch.workspaceName !== undefined
+        ? patch.workspaceName.trim().slice(0, SCHEMA_LIMITS.workspaceNameMax) ||
+          this.profile.workspaceName
+        : nextSettings.workspaceName;
+    this.profile = {
+      ...this.profile,
+      workspaceName: nextWorkspaceName,
+      workspaceMode: patch.workspaceMode ?? this.profile.workspaceMode,
+      settings: {
+        ...nextSettings,
+        workspaceName: nextWorkspaceName,
+      },
+      teamMembers: patch.teamMembers
+        ? sanitizeTeamMembers(patch.teamMembers)
+        : this.profile.teamMembers,
+      studioRoles: patch.studioRoles
+        ? sanitizeStudioRoles(patch.studioRoles)
+        : this.profile.studioRoles,
+      updatedAt: now,
+    };
   }
 
   private recomputeCounts(bundle: ProjectBundle) {
@@ -939,7 +1130,9 @@ export class InMemoryBriefReadyStore implements IBriefReadyStore {
     const bundle: ProjectBundle = {
       project: {
         id: projectId,
-        workspaceName: FIXED_WORKSPACE_NAME,
+        workspaceName:
+          input.workspaceName?.trim().slice(0, SCHEMA_LIMITS.workspaceNameMax) ||
+          this.profile.workspaceName,
         workspaceMode: input.workspaceMode,
         name: input.name.trim(),
         clientName: input.clientName.trim(),
@@ -984,8 +1177,14 @@ export class InMemoryBriefReadyStore implements IBriefReadyStore {
     this.bundles.delete(projectId);
   }
 
-  async loadSampleProject(workspaceMode: WorkspaceMode): Promise<ProjectBundle> {
-    const bundle = createMeridianSampleBundle(workspaceMode);
+  async loadSampleProject(
+    workspaceMode: WorkspaceMode,
+    options?: { workspaceName?: string; ownerAssigneeId?: string }
+  ): Promise<ProjectBundle> {
+    const bundle = createMeridianSampleBundle(workspaceMode, {
+      workspaceName: options?.workspaceName ?? this.profile.workspaceName,
+      ownerAssigneeId: options?.ownerAssigneeId ?? 'mem_elena',
+    });
     this.bundles.set(bundle.project.id, bundle);
     return this.clone(bundle);
   }

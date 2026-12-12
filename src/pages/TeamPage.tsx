@@ -2,12 +2,11 @@ import React, { useState } from 'react';
 import { Check, Plus, UserPlus, Users, X } from 'lucide-react';
 import {
   DEFAULT_STUDIO_ROLES,
-  FIXED_WORKSPACE_NAME,
-  VANCE_STUDIO_MEMBERS,
   type StudioMember,
 } from '../lib/types';
 
 interface TeamPageProps {
+  workspaceName: string;
   members?: StudioMember[];
   roles?: string[];
   onToggleCollector?: (memberId: string) => void;
@@ -16,7 +15,8 @@ interface TeamPageProps {
 }
 
 export const TeamPage: React.FC<TeamPageProps> = ({
-  members = VANCE_STUDIO_MEMBERS,
+  workspaceName,
+  members = [],
   roles = DEFAULT_STUDIO_ROLES,
   onToggleCollector,
   onInviteMember,
@@ -41,7 +41,7 @@ export const TeamPage: React.FC<TeamPageProps> = ({
       return;
     }
     if (members.some((m) => m.email.toLowerCase() === trimmedEmail)) {
-      setInviteError('A team member with this email is already in Vance Studio.');
+      setInviteError(`A team member with this email is already in ${workspaceName}.`);
       return;
     }
 
@@ -87,7 +87,7 @@ export const TeamPage: React.FC<TeamPageProps> = ({
           <div>
             <h1 className="text-headline-lg text-on-surface">Team</h1>
             <p className="text-body-sm text-on-surface-secondary mt-1">
-              {FIXED_WORKSPACE_NAME} · Manage workspace members, requirement collectors, and roles.
+              {workspaceName} · Manage workspace members, requirement collectors, and roles.
             </p>
           </div>
 
@@ -154,8 +154,15 @@ export const TeamPage: React.FC<TeamPageProps> = ({
                             {member.initials}
                           </div>
                           <div className="min-w-0">
-                            <div className="text-title-md text-on-surface truncate">
-                              {member.name}
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span className="text-title-md text-on-surface truncate">
+                                {member.name}
+                              </span>
+                              {member.isSample && (
+                                <span className="inline-flex items-center px-1.5 py-0.5 rounded-sm bg-surface-secondary border border-outline text-label-sm text-secondary-text shrink-0">
+                                  Sample
+                                </span>
+                              )}
                             </div>
                             <div className="text-body-sm text-secondary-text truncate">
                               {member.email}
@@ -291,7 +298,7 @@ export const TeamPage: React.FC<TeamPageProps> = ({
                   Invite member
                 </h2>
                 <p className="text-body-sm text-secondary-text mt-0.5">
-                  Add a collaborator to {FIXED_WORKSPACE_NAME}.
+                  Add a collaborator to {workspaceName}.
                 </p>
               </div>
               <button
@@ -321,7 +328,7 @@ export const TeamPage: React.FC<TeamPageProps> = ({
                   autoFocus
                   value={inviteEmail}
                   onChange={(e) => setInviteEmail(e.target.value)}
-                  placeholder="name@vancestudio.co"
+                  placeholder="name@company.com"
                   className="w-full px-3 py-2 rounded-md bg-surface border border-outline-strong text-body-md text-on-surface focus:outline-none focus:border-primary"
                 />
               </div>

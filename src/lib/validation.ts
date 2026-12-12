@@ -1,9 +1,14 @@
-import type {
-  CreateProjectInput,
-  CreateRequirementInput,
-  CreateSourceInput,
-  ProjectDocument,
-  UpdateRequirementInput,
+import {
+  DEFAULT_STUDIO_ROLES,
+  DEFAULT_WORKSPACE_NAME,
+  computeInitials,
+  type CreateProjectInput,
+  type CreateRequirementInput,
+  type CreateSourceInput,
+  type ProjectDocument,
+  type StudioMember,
+  type UpdateRequirementInput,
+  type WorkspaceSettings,
 } from './types';
 
 /**
@@ -11,6 +16,16 @@ import type {
  */
 export const SCHEMA_LIMITS = {
   idPattern: /^[a-zA-Z0-9_-]{1,128}$/,
+  workspaceNameMax: 80,
+  companyNameMax: 120,
+  unresolvedLabelMax: 80,
+  footerTextMax: 240,
+  teamMembersMax: 50,
+  studioRolesMax: 30,
+  defaultSectionsMax: 20,
+  memberNameMax: 120,
+  memberRoleMax: 80,
+  memberEmailMax: 254,
   projectNameMax: 140,
   clientNameMax: 140,
   projectDescriptionMax: 2000,
@@ -36,6 +51,70 @@ export function generateSafeId(prefix: string): string {
       ? crypto.randomUUID().replace(/-/g, '').slice(0, 12)
       : Math.random().toString(36).slice(2, 14);
   return `${prefix}_${Date.now().toString(36)}_${rand}`;
+}
+
+export function sanitizeWorkspaceSettings(input: WorkspaceSettings): WorkspaceSettings {
+  const workspaceName =
+    input.workspaceName.trim().slice(0, SCHEMA_LIMITS.workspaceNameMax) || DEFAULT_WORKSPACE_NAME;
+  const companyName =
+    input.companyName.trim().slice(0, SCHEMA_LIMITS.companyNameMax) || workspaceName;
+  const unresolvedLabel =
+    input.unresolvedLabel.trim().slice(0, SCHEMA_LIMITS.unresolvedLabelMax) || 'To be confirmed';
+  const footerText = input.footerText.trim().slice(0, SCHEMA_LIMITS.footerTextMax);
+  const rawSections = Array.isArray(input.defaultSections)
+    ? input.defaultSections
+        .map((s) => String(s ?? '').trim().slice(0, SCHEMA_LIMITS.sectionNameMax))
+        .filter(Boolean)
+        .slice(0, SCHEMA_LIMITS.defaultSectionsMax)
+    : [];
+  const defaultSections =
+    rawSections.length > 0 ? rawSections : ['Designer', 'Frontend', 'Backend', 'Other'];
+  const currency: WorkspaceSettings['currency'] =
+    input.currency === 'EUR' || input.currency === 'GBP' || input.currency === 'CAD'
+      ? input.currency
+      : 'USD';
+  const dateFormat: WorkspaceSettings['dateFormat'] =
+    input.dateFormat === 'DD/MM/YYYY' || input.dateFormat === 'YYYY-MM-DD'
+      ? input.dateFormat
+      : 'MMM D, YYYY';
+
+  return {
+    workspaceName,
+    currency,
+    dateFormat,
+    defaultSections,
+    companyName,
+    unresolvedLabel,
+    footerText,
+  };
+}
+
+export function sanitizeTeamMembers(members: StudioMember[]): StudioMember[] {
+  return members.slice(0, SCHEMA_LIMITS.teamMembersMax).map((m, idx) => {
+    const cleanId = SCHEMA_LIMITS.idPattern.test(m.id) ? m.id : `mem_${idx + 1}`;
+    const cleanName = m.name.trim().slice(0, SCHEMA_LIMITS.memberNameMax) || 'Team Member';
+    return {
+      id: cleanId,
+      name: cleanName,
+      initials: (m.initials.trim() || computeInitials(cleanName, 'TM')).slice(0, 4).toUpperCase(),
+      role: m.role.trim().slice(0, SCHEMA_LIMITS.memberRoleMax) || 'Member',
+      email: m.email.trim().slice(0, SCHEMA_LIMITS.memberEmailMax),
+      avatarBg: (m.avatarBg || '#E9F1FF').slice(0, 20),
+      avatarText: (m.avatarText || '#12324E').slice(0, 20),
+      isCollector: Boolean(m.isCollector),
+      status: m.status === 'invited' ? 'invited' : 'active',
+      projectCount: Math.max(0, Math.min(1000, Math.floor(Number(m.projectCount) || 0))),
+      isSample: Boolean(m.isSample),
+    };
+  });
+}
+
+export function sanitizeStudioRoles(roles: string[]): string[] {
+  const cleaned = roles
+    .map((r) => String(r ?? '').trim().slice(0, SCHEMA_LIMITS.memberRoleMax))
+    .filter(Boolean)
+    .slice(0, SCHEMA_LIMITS.studioRolesMax);
+  return cleaned.length > 0 ? cleaned : [...DEFAULT_STUDIO_ROLES];
 }
 
 export function validateProjectInput(input: CreateProjectInput): string | null {

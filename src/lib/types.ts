@@ -1,4 +1,10 @@
+/**
+ * Demo-only workspace name — used ONLY for the temporary in-memory demo session
+ * and sample project fallback. Never used for signed-in Google accounts.
+ */
 export const FIXED_WORKSPACE_NAME = 'Vance Studio';
+
+export const DEFAULT_WORKSPACE_NAME = 'My Workspace';
 
 export type WorkspaceMode = 'company' | 'freelancer';
 export type ProjectStatus = 'active' | 'draft' | 'archived';
@@ -132,6 +138,7 @@ export interface StudioMember {
   isCollector: boolean;
   status: 'active' | 'invited';
   projectCount: number;
+  isSample?: boolean;
 }
 
 export const DEFAULT_STUDIO_ROLES: string[] = [
@@ -144,6 +151,10 @@ export const DEFAULT_STUDIO_ROLES: string[] = [
   'Project manager',
 ];
 
+/**
+ * Demo-only team roster — used ONLY for the temporary in-memory demo session
+ * and unit tests that explicitly pass it. Never used for signed-in accounts.
+ */
 export const VANCE_STUDIO_MEMBERS: StudioMember[] = [
   {
     id: 'mem_elena',
@@ -156,6 +167,7 @@ export const VANCE_STUDIO_MEMBERS: StudioMember[] = [
     isCollector: true,
     status: 'active',
     projectCount: 3,
+    isSample: false,
   },
   {
     id: 'mem_priya',
@@ -168,6 +180,7 @@ export const VANCE_STUDIO_MEMBERS: StudioMember[] = [
     isCollector: false,
     status: 'active',
     projectCount: 3,
+    isSample: false,
   },
   {
     id: 'mem_daniel',
@@ -180,6 +193,7 @@ export const VANCE_STUDIO_MEMBERS: StudioMember[] = [
     isCollector: false,
     status: 'active',
     projectCount: 2,
+    isSample: false,
   },
   {
     id: 'mem_samira',
@@ -192,6 +206,7 @@ export const VANCE_STUDIO_MEMBERS: StudioMember[] = [
     isCollector: false,
     status: 'active',
     projectCount: 2,
+    isSample: false,
   },
   {
     id: 'mem_tomas',
@@ -204,8 +219,21 @@ export const VANCE_STUDIO_MEMBERS: StudioMember[] = [
     isCollector: false,
     status: 'invited',
     projectCount: 0,
+    isSample: false,
   },
 ];
+
+/**
+ * The 4 sample teammates added ONLY when a signed-in user clicks "Load sample project"
+ * so assignee chips on the Meridian Online Store sample project resolve cleanly.
+ */
+export const SAMPLE_TEAMMATES: StudioMember[] = VANCE_STUDIO_MEMBERS.filter(
+  (m) => m.id !== 'mem_elena'
+).map((m) => ({
+  ...m,
+  projectCount: m.id === 'mem_tomas' ? 0 : 1,
+  isSample: true,
+}));
 
 const LEGACY_MEMBER_ALIASES: Record<string, string> = {
   mem_maya: 'mem_priya',
@@ -215,7 +243,7 @@ const LEGACY_MEMBER_ALIASES: Record<string, string> = {
 
 export function getMemberById(
   memberId: string | null,
-  members: StudioMember[] = VANCE_STUDIO_MEMBERS
+  members: StudioMember[] = []
 ): StudioMember | null {
   if (!memberId) return null;
   const resolvedId = LEGACY_MEMBER_ALIASES[memberId] ?? memberId;
@@ -235,21 +263,129 @@ export interface WorkspaceSettings {
   footerText: string;
 }
 
-export const DEFAULT_WORKSPACE_SETTINGS: WorkspaceSettings = {
-  workspaceName: FIXED_WORKSPACE_NAME,
-  currency: 'USD',
-  dateFormat: 'MMM D, YYYY',
-  defaultSections: ['Designer', 'Frontend', 'Backend', 'Other'],
-  companyName: FIXED_WORKSPACE_NAME,
-  unresolvedLabel: 'To be confirmed',
-  footerText: `Prepared by ${FIXED_WORKSPACE_NAME} · Requirements specification`,
-};
+export interface WorkspaceProfile {
+  ownerId: string;
+  workspaceName: string;
+  workspaceMode: WorkspaceMode;
+  settings: WorkspaceSettings;
+  teamMembers: StudioMember[];
+  studioRoles: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WorkspaceUserSeed {
+  uid: string;
+  displayName: string | null;
+  email: string | null;
+}
+
+export type UpdateWorkspaceProfileInput = Partial<
+  Pick<
+    WorkspaceProfile,
+    'workspaceName' | 'workspaceMode' | 'settings' | 'teamMembers' | 'studioRoles'
+  >
+>;
+
+export function computeInitials(name: string | null | undefined, fallback = 'WS'): string {
+  const parts = (name ?? '')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (parts.length === 0) return fallback;
+  if (parts.length === 1) {
+    return parts[0].slice(0, 2).toUpperCase();
+  }
+  return `${parts[0][0] ?? ''}${parts[1][0] ?? ''}`.toUpperCase() || fallback;
+}
+
+export function deriveDefaultWorkspaceName(displayName: string | null | undefined): string {
+  const firstName = (displayName ?? '')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)[0];
+  if (!firstName) return DEFAULT_WORKSPACE_NAME;
+  const candidate = `${firstName}'s Workspace`;
+  return candidate.length <= 80 ? candidate : candidate.slice(0, 80).trim();
+}
+
+export function buildDefaultWorkspaceSettings(workspaceName: string): WorkspaceSettings {
+  const cleanName = workspaceName.trim().slice(0, 80) || DEFAULT_WORKSPACE_NAME;
+  return {
+    workspaceName: cleanName,
+    currency: 'USD',
+    dateFormat: 'MMM D, YYYY',
+    defaultSections: ['Designer', 'Frontend', 'Backend', 'Other'],
+    companyName: cleanName,
+    unresolvedLabel: 'To be confirmed',
+    footerText: `Prepared by ${cleanName} · Requirements specification`,
+  };
+}
+
+export const DEFAULT_WORKSPACE_SETTINGS: WorkspaceSettings =
+  buildDefaultWorkspaceSettings(DEFAULT_WORKSPACE_NAME);
+
+export function buildNewUserWorkspaceProfile(user: WorkspaceUserSeed): WorkspaceProfile {
+  const now = new Date().toISOString();
+  const workspaceName = deriveDefaultWorkspaceName(user.displayName);
+  const rawName = (user.displayName ?? '').trim();
+  const rawEmail = (user.email ?? '').trim();
+  const ownerName = (
+    rawName ||
+    (rawEmail ? rawEmail.split('@')[0] : '') ||
+    'Workspace Owner'
+  ).slice(0, 120);
+
+  const ownerMember: StudioMember = {
+    id: 'mem_owner',
+    name: ownerName,
+    initials: computeInitials(ownerName, 'WO'),
+    role: 'Owner',
+    email: rawEmail.slice(0, 254),
+    avatarBg: '#E9F1FF',
+    avatarText: '#12324E',
+    isCollector: true,
+    status: 'active',
+    projectCount: 0,
+    isSample: false,
+  };
+
+  return {
+    ownerId: user.uid,
+    workspaceName,
+    workspaceMode: 'company',
+    settings: buildDefaultWorkspaceSettings(workspaceName),
+    teamMembers: [ownerMember],
+    studioRoles: [...DEFAULT_STUDIO_ROLES],
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+/**
+ * Builds the temporary in-memory demo profile (keeps the Vance Studio identity
+ * strictly for temporary in-memory sessions).
+ */
+export function buildDemoWorkspaceProfile(): WorkspaceProfile {
+  const now = new Date().toISOString();
+  return {
+    ownerId: 'demo_local',
+    workspaceName: FIXED_WORKSPACE_NAME,
+    workspaceMode: 'company',
+    settings: buildDefaultWorkspaceSettings(FIXED_WORKSPACE_NAME),
+    teamMembers: VANCE_STUDIO_MEMBERS.map((m) => ({ ...m })),
+    studioRoles: [...DEFAULT_STUDIO_ROLES],
+    createdAt: now,
+    updatedAt: now,
+  };
+}
 
 export interface CreateProjectInput {
   name: string;
   clientName: string;
   description: string;
   workspaceMode: WorkspaceMode;
+  workspaceName?: string;
   defaultSections?: string[];
 }
 

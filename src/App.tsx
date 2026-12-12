@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import { AlertCircle, Loader2 } from 'lucide-react';
 import { AuthGate } from './components/AuthGate';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -8,7 +8,15 @@ import { ProjectHeader } from './components/ProjectHeader';
 import { Sidebar } from './components/Sidebar';
 import { AnalysisStatusBadge } from './components/StatusBadges';
 import { analyzeProjectSources } from './lib/api';
-import { auth, googleProvider, isFirebaseReady } from './lib/firebase';
+import {
+  auth,
+  clearGoogleDriveAccessToken,
+  getGoogleDriveAccessToken,
+  googleProvider,
+  isFirebaseReady,
+  signInWithGoogleDrive,
+  syncDriveTokenWithUser,
+} from './lib/firebase';
 import {
   buildAnalysisMergePlan,
   computeAttentionCount,
@@ -17,9 +25,8 @@ import {
 } from './lib/mergeAnalysis';
 import { createStore, type IBriefReadyStore } from './lib/store';
 import {
-  DEFAULT_STUDIO_ROLES,
-  DEFAULT_WORKSPACE_SETTINGS,
-  VANCE_STUDIO_MEMBERS,
+  SAMPLE_TEAMMATES,
+  computeInitials,
   type AnalysisRunState,
   type AppRoute,
   type CreateProjectInput,
@@ -36,8 +43,10 @@ import {
   type StudioMember,
   type UpdateRequirementInput,
   type WorkspaceMode,
+  type WorkspaceProfile,
   type WorkspaceSettings,
 } from './lib/types';
+import { generateSafeId, SCHEMA_LIMITS } from './lib/validation';
 import { AnalysisPage } from './pages/AnalysisPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { DocumentPage } from './pages/DocumentPage';
@@ -45,26 +54,6 @@ import { SectionsPage } from './pages/SectionsPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { SourcesPage } from './pages/SourcesPage';
 import { TeamPage } from './pages/TeamPage';
-
-const SETTINGS_STORAGE_KEY = 'briefready_workspace_settings_v1';
-
-function loadSavedWorkspaceSettings(): WorkspaceSettings {
-  try {
-    const raw = window.localStorage.getItem(SETTINGS_STORAGE_KEY);
-    if (!raw) return DEFAULT_WORKSPACE_SETTINGS;
-    const parsed = JSON.parse(raw) as Partial<WorkspaceSettings>;
-    return {
-      ...DEFAULT_WORKSPACE_SETTINGS,
-      ...parsed,
-      defaultSections:
-        Array.isArray(parsed.defaultSections) && parsed.defaultSections.length > 0
-          ? parsed.defaultSections
-          : DEFAULT_WORKSPACE_SETTINGS.defaultSections,
-    };
-  } catch {
-    return DEFAULT_WORKSPACE_SETTINGS;
-  }
-}
 
 function initialAnalysisState(bundle: ProjectBundle | null): AnalysisRunState {
   if (!bundle || bundle.requirements.length === 0) {
@@ -105,12 +94,18 @@ function AppShell() {
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
 
-  // Navigation & Workspace mode
-  const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>('company');
+  // Navigation state
   const [activeRoute, setActiveRoute] = useState<AppRoute>('dashboard');
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
   const [activeStep, setActiveStep] = useState<ProjectStep>('sources');
   const [sectionsSubView, setSectionsSubView] = useState<SectionsSubView>('board');
+
+  // Per-account workspace profile state
+  const [workspaceProfile, setWorkspaceProfile] = useState<WorkspaceProfile | null>(null);
+  const [profileSessionKey, setProfileSessionKey] = useState<string | null>(null);
+  const [profileLoading, setProfileLoading] = useState(false);
+  const [profileError, setProfileError] = useState<string | null>(null);
+  const [profileReloadNonce, setProfileReloadNonce] = useState(0);
 
   // Data state
   const [projects, setProjects] = useState<Project[]>([]);
@@ -126,13 +121,6 @@ function AppShell() {
   const [editedRequirementIds, setEditedRequirementIds] = useState<Set<string>>(new Set());
   const [pendingMergePlan, setPendingMergePlan] = useState<AnalysisMergePlan | null>(null);
 
-  // Local workspace UI settings & Team session directory
-  const [workspaceSettings, setWorkspaceSettings] = useState<WorkspaceSettings>(
-    loadSavedWorkspaceSettings
-  );
-  const [teamMembers, setTeamMembers] = useState<StudioMember[]>(VANCE_STUDIO_MEMBERS);
-  const [studioRoles, setStudioRoles] = useState<string[]>(DEFAULT_STUDIO_ROLES);
-
   // Subscribe to Firebase Auth
   useEffect(() => {
     if (!firebaseAvailable || !auth) {
@@ -141,6 +129,7 @@ function AppShell() {
       return;
     }
     const unsub = onAuthStateChanged(auth, (nextUser) => {
+      syncDriveTokenWithUser(nextUser);
       setUser(nextUser);
       if (nextUser) {
         setUseMemorySession(false);
@@ -151,6 +140,13 @@ function AppShell() {
   }, [firebaseAvailable]);
 
   const isAuthenticatedOrMemory = Boolean(user) || useMemorySession;
+  const sessionKey = !authReady
+    ? null
+    : user
+      ? user.uid
+      : useMemorySession
+        ? '__memory__'
+        : null;
 
   // Single swappable store instance (Cloud Firestore when signed in, InMemory fallback otherwise)
   const store: IBriefReadyStore | null = useMemo(() => {
@@ -172,14 +168,86 @@ function AppShell() {
     }
   }, [store]);
 
+  // Load workspace profile + projects scoped strictly to sessionKey; reset all per-user state on change
   useEffect(() => {
-    if (store) {
-      void loadProjects();
-    } else {
-      setProjects([]);
-      setBundle(null);
+    setWorkspaceProfile(null);
+    setProfileSessionKey(null);
+    setProfileError(null);
+    setActiveRoute('dashboard');
+    setActiveProjectId(null);
+    setActiveStep('sources');
+    setSectionsSubView('board');
+    setProjects([]);
+    setProjectsError(null);
+    setBundle(null);
+    setBundleError(null);
+    setAnalysisState(initialAnalysisState(null));
+    setEditedRequirementIds(new Set());
+    setPendingMergePlan(null);
+
+    if (!store || !sessionKey) {
+      setProfileLoading(false);
+      setProjectsLoading(false);
+      return;
     }
-  }, [store, loadProjects]);
+
+    let cancelled = false;
+    setProfileLoading(true);
+    setProjectsLoading(true);
+
+    const userSeed = user
+      ? {
+          uid: user.uid,
+          displayName: user.displayName,
+          email: user.email,
+        }
+      : {
+          uid: 'demo_local',
+          displayName: null,
+          email: null,
+        };
+
+    const profilePromise = store
+      .getOrCreateWorkspaceProfile(userSeed)
+      .then((loadedProfile) => {
+        if (cancelled) return;
+        setWorkspaceProfile(loadedProfile);
+        setProfileSessionKey(sessionKey);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setProfileError(
+          err instanceof Error ? err.message : 'Failed to load workspace profile.'
+        );
+      })
+      .finally(() => {
+        if (!cancelled) setProfileLoading(false);
+      });
+
+    const projectsPromise = store
+      .listProjects()
+      .then((list) => {
+        if (cancelled) return;
+        setProjects(list);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setProjectsError(err instanceof Error ? err.message : 'Failed to load projects.');
+      })
+      .finally(() => {
+        if (!cancelled) setProjectsLoading(false);
+      });
+
+    void Promise.all([profilePromise, projectsPromise]);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [store, sessionKey, profileReloadNonce]);
+
+  // Never expose a previous account's profile while the next account is loading
+  const activeProfile =
+    sessionKey && profileSessionKey === sessionKey ? workspaceProfile : null;
 
   const loadProjectBundle = useCallback(
     async (projectId: string) => {
@@ -234,7 +302,7 @@ function AppShell() {
     setAuthLoading(true);
     setAuthError(null);
     try {
-      await signInWithPopup(auth, googleProvider);
+      await signInWithGoogleDrive();
       setUseMemorySession(false);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Google Sign-In failed.';
@@ -244,21 +312,40 @@ function AppShell() {
     }
   };
 
+  const handleReconnectGoogleDrive = useCallback(async (): Promise<string | null> => {
+    const { accessToken } = await signInWithGoogleDrive();
+    return accessToken;
+  }, []);
+
   const handleSignOut = async () => {
     if (!auth) return;
-    await signOut(auth);
+    clearGoogleDriveAccessToken();
+    setWorkspaceProfile(null);
+    setProfileSessionKey(null);
     setActiveRoute('dashboard');
     setActiveProjectId(null);
     setBundle(null);
     setProjects([]);
+    setEditedRequirementIds(new Set());
+    setAnalysisState(initialAnalysisState(null));
     setPendingMergePlan(null);
+    await signOut(auth);
   };
 
   const handleChangeWorkspaceMode = (mode: WorkspaceMode) => {
-    setWorkspaceMode(mode);
+    if (!store || !activeProfile) return;
     if (mode === 'freelancer' && activeRoute === 'team') {
       setActiveRoute('dashboard');
     }
+    const prevProfile = activeProfile;
+    setWorkspaceProfile({
+      ...activeProfile,
+      workspaceMode: mode,
+      updatedAt: new Date().toISOString(),
+    });
+    void store.updateWorkspaceProfile({ workspaceMode: mode }).catch(() => {
+      setWorkspaceProfile(prevProfile);
+    });
   };
 
   const handleNavigate = (route: AppRoute) => {
@@ -276,10 +363,11 @@ function AppShell() {
   };
 
   const handleCreateProject = async (input: CreateProjectInput) => {
-    if (!store) return;
+    if (!store || !activeProfile) return;
     const created = await store.createProject({
       ...input,
-      defaultSections: workspaceSettings.defaultSections,
+      workspaceName: activeProfile.workspaceName,
+      defaultSections: activeProfile.settings.defaultSections,
     });
     setProjects((prev) => [created.project, ...prev]);
     setBundle(created);
@@ -292,8 +380,42 @@ function AppShell() {
   };
 
   const handleLoadSampleProject = async () => {
-    if (!store) return;
-    const sample = await store.loadSampleProject(workspaceMode);
+    if (!store || !activeProfile) return;
+
+    let ownerAssigneeId = 'mem_elena';
+    if (store.mode === 'firestore') {
+      const existingIds = new Set(activeProfile.teamMembers.map((m) => m.id));
+      const existingEmails = new Set(
+        activeProfile.teamMembers.map((m) => m.email.toLowerCase()).filter(Boolean)
+      );
+      const missingSampleTeammates = SAMPLE_TEAMMATES.filter(
+        (m) => !existingIds.has(m.id) && !existingEmails.has(m.email.toLowerCase())
+      );
+
+      let nextMembers = activeProfile.teamMembers;
+      if (missingSampleTeammates.length > 0) {
+        nextMembers = [...activeProfile.teamMembers, ...missingSampleTeammates].slice(
+          0,
+          SCHEMA_LIMITS.teamMembersMax
+        );
+        await store.updateWorkspaceProfile({ teamMembers: nextMembers });
+        setWorkspaceProfile((prev) =>
+          prev
+            ? {
+                ...prev,
+                teamMembers: nextMembers,
+                updatedAt: new Date().toISOString(),
+              }
+            : prev
+        );
+      }
+      ownerAssigneeId = nextMembers[0]?.id ?? 'mem_owner';
+    }
+
+    const sample = await store.loadSampleProject(activeProfile.workspaceMode, {
+      workspaceName: activeProfile.workspaceName,
+      ownerAssigneeId,
+    });
     setProjects((prev) => [sample.project, ...prev]);
     setBundle(sample);
     setAnalysisState(initialAnalysisState(sample));
@@ -562,32 +684,48 @@ function AppShell() {
     });
   };
 
-  const handleSaveWorkspaceSettings = (next: WorkspaceSettings) => {
-    setWorkspaceSettings(next);
-    try {
-      window.localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(next));
-    } catch {
-      // Ignore storage quota errors
-    }
-  };
-
-  const handleToggleTeamCollector = (memberId: string) => {
-    setTeamMembers((prev) =>
-      prev.map((m) => (m.id === memberId ? { ...m, isCollector: !m.isCollector } : m))
+  const handleSaveWorkspaceSettings = async (next: WorkspaceSettings) => {
+    if (!store || !activeProfile) return;
+    await store.updateWorkspaceProfile({
+      workspaceName: next.workspaceName,
+      settings: next,
+    });
+    setWorkspaceProfile((prev) =>
+      prev
+        ? {
+            ...prev,
+            workspaceName: next.workspaceName,
+            settings: next,
+            updatedAt: new Date().toISOString(),
+          }
+        : prev
     );
   };
 
+  const handleToggleTeamCollector = (memberId: string) => {
+    if (!store || !activeProfile) return;
+    const prevProfile = activeProfile;
+    const nextMembers = activeProfile.teamMembers.map((m) =>
+      m.id === memberId ? { ...m, isCollector: !m.isCollector } : m
+    );
+    setWorkspaceProfile({
+      ...activeProfile,
+      teamMembers: nextMembers,
+      updatedAt: new Date().toISOString(),
+    });
+    void store.updateWorkspaceProfile({ teamMembers: nextMembers }).catch(() => {
+      setWorkspaceProfile(prevProfile);
+    });
+  };
+
   const handleInviteTeamMember = (input: { name: string; email: string; role: string }) => {
-    const initials = input.name
-      .split(/\s+/)
-      .filter(Boolean)
-      .slice(0, 2)
-      .map((p) => p[0].toUpperCase())
-      .join('');
+    if (!store || !activeProfile) return;
+    if (activeProfile.teamMembers.length >= SCHEMA_LIMITS.teamMembersMax) return;
+    const prevProfile = activeProfile;
     const newMember: StudioMember = {
-      id: `mem_${Date.now().toString(36)}`,
+      id: generateSafeId('mem'),
       name: input.name,
-      initials: initials || 'TM',
+      initials: computeInitials(input.name, 'TM'),
       role: input.role,
       email: input.email,
       avatarBg: '#E9F1FF',
@@ -595,12 +733,32 @@ function AppShell() {
       isCollector: false,
       status: 'invited',
       projectCount: 0,
+      isSample: false,
     };
-    setTeamMembers((prev) => [...prev, newMember]);
+    const nextMembers = [...activeProfile.teamMembers, newMember];
+    setWorkspaceProfile({
+      ...activeProfile,
+      teamMembers: nextMembers,
+      updatedAt: new Date().toISOString(),
+    });
+    void store.updateWorkspaceProfile({ teamMembers: nextMembers }).catch(() => {
+      setWorkspaceProfile(prevProfile);
+    });
   };
 
   const handleAddStudioRole = (roleName: string) => {
-    setStudioRoles((prev) => [...prev, roleName]);
+    if (!store || !activeProfile) return;
+    if (activeProfile.studioRoles.length >= SCHEMA_LIMITS.studioRolesMax) return;
+    const prevProfile = activeProfile;
+    const nextRoles = [...activeProfile.studioRoles, roleName];
+    setWorkspaceProfile({
+      ...activeProfile,
+      studioRoles: nextRoles,
+      updatedAt: new Date().toISOString(),
+    });
+    void store.updateWorkspaceProfile({ studioRoles: nextRoles }).catch(() => {
+      setWorkspaceProfile(prevProfile);
+    });
   };
 
   // --- Gemini Analysis Pipeline (Server-side) ---
@@ -759,15 +917,74 @@ function AppShell() {
     );
   }
 
+  // Workspace profile loading or error state (never render previous user's data while loading)
+  if (profileLoading || !activeProfile) {
+    if (profileError) {
+      return (
+        <div className="min-h-screen bg-background flex items-center justify-center p-8">
+          <div className="max-w-md w-full bg-surface border border-outline rounded-lg p-6 space-y-3 shadow-sm">
+            <div className="flex items-center gap-2 text-error">
+              <AlertCircle className="w-5 h-5 shrink-0" />
+              <h2 className="text-title-md text-on-surface">Unable to load workspace</h2>
+            </div>
+            <p className="text-body-sm text-on-surface-secondary">{profileError}</p>
+            <div className="flex items-center gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={() => setProfileReloadNonce((n) => n + 1)}
+                className="px-3.5 py-1.5 rounded-md bg-primary text-on-primary text-label-md cursor-pointer"
+              >
+                Retry
+              </button>
+              {user && (
+                <button
+                  type="button"
+                  onClick={() => void handleSignOut()}
+                  className="px-3.5 py-1.5 rounded-md border border-outline-strong bg-surface text-label-md text-on-surface cursor-pointer"
+                >
+                  Sign out
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    return (
+      <div className="min-h-screen bg-background flex items-center justify-center">
+        <div className="flex items-center gap-2.5 text-body-sm text-on-surface-secondary">
+          <Loader2 className="w-5 h-5 text-primary animate-spin" />
+          <span>Loading your workspace…</span>
+        </div>
+      </div>
+    );
+  }
+
+  const workspaceName = activeProfile.workspaceName;
+  const workspaceMode = activeProfile.workspaceMode;
+  const workspaceSettings = activeProfile.settings;
+  const teamMembers = activeProfile.teamMembers;
+  const studioRoles = activeProfile.studioRoles;
+
+  const userDisplayName = user
+    ? user.displayName?.trim() ||
+      teamMembers[0]?.name ||
+      user.email?.split('@')[0] ||
+      'Account'
+    : teamMembers[0]?.name || 'Elena Vance';
+  const userEmail = user ? (user.email ?? null) : (teamMembers[0]?.email ?? null);
+
   return (
     <div className="min-h-screen w-full bg-background text-on-surface flex">
       <Sidebar
         activeRoute={activeRoute}
+        workspaceName={workspaceName}
         workspaceMode={workspaceMode}
         onChangeWorkspaceMode={handleChangeWorkspaceMode}
         onNavigate={handleNavigate}
-        userDisplayName={user?.displayName || 'Elena Vance'}
-        userEmail={user?.email ?? null}
+        userDisplayName={userDisplayName}
+        userEmail={userEmail}
         storageMode={store?.mode ?? 'memory'}
         onSignOut={user ? handleSignOut : undefined}
         onSignInGoogle={!user && firebaseAvailable ? handleSignInWithGoogle : undefined}
@@ -779,7 +996,9 @@ function AppShell() {
           projects={projects}
           loading={projectsLoading}
           error={projectsError}
+          workspaceName={workspaceName}
           workspaceMode={workspaceMode}
+          members={teamMembers}
           onOpenProject={(id) => void handleOpenProject(id, 'sources')}
           onCreateProject={handleCreateProject}
           onLoadSampleProject={handleLoadSampleProject}
@@ -790,6 +1009,7 @@ function AppShell() {
 
       {activeRoute === 'team' && (
         <TeamPage
+          workspaceName={workspaceName}
           members={teamMembers}
           roles={studioRoles}
           onToggleCollector={handleToggleTeamCollector}
@@ -803,8 +1023,8 @@ function AppShell() {
           workspaceMode={workspaceMode}
           onChangeWorkspaceMode={handleChangeWorkspaceMode}
           storageMode={store?.mode ?? 'memory'}
-          userDisplayName={user?.displayName || 'Elena Vance'}
-          userEmail={user?.email ?? 'elena@vancestudio.co'}
+          userDisplayName={userDisplayName}
+          userEmail={userEmail}
           settings={workspaceSettings}
           onSaveSettings={handleSaveWorkspaceSettings}
         />
@@ -863,6 +1083,9 @@ function AppShell() {
                   sources={bundle.sources}
                   requirementCount={bundle.requirements.length}
                   analysisState={analysisState}
+                  isGoogleSignedIn={Boolean(user)}
+                  getDriveAccessToken={getGoogleDriveAccessToken}
+                  onReconnectDrive={handleReconnectGoogleDrive}
                   onAddSource={handleAddSource}
                   onUpdateSource={handleUpdateSource}
                   onDeleteSource={handleDeleteSource}
@@ -877,6 +1100,7 @@ function AppShell() {
                   sources={bundle.sources}
                   sections={bundle.sections}
                   requirements={bundle.requirements}
+                  members={teamMembers}
                   onAddRequirement={handleAddRequirement}
                   onUpdateRequirement={handleUpdateRequirement}
                   onDeleteRequirement={handleDeleteRequirement}
@@ -913,6 +1137,9 @@ function AppShell() {
                   document={bundle.document}
                   workspaceSettings={workspaceSettings}
                   members={teamMembers}
+                  isGoogleSignedIn={Boolean(user)}
+                  getDriveAccessToken={getGoogleDriveAccessToken}
+                  onReconnectDrive={handleReconnectGoogleDrive}
                   onUpdateDocument={handleUpdateDocument}
                   onUpdateProject={handleUpdateProjectMeta}
                 />

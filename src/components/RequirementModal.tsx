@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import { AlertCircle, Loader2, Trash2, X } from 'lucide-react';
 import {
-  VANCE_STUDIO_MEMBERS,
   type CreateRequirementInput,
   type Requirement,
   type RequirementCategory,
@@ -33,7 +32,7 @@ export const RequirementModal: React.FC<RequirementModalProps> = ({
   defaultSectionId = null,
   sections,
   sources,
-  members = VANCE_STUDIO_MEMBERS,
+  members = [],
   workspaceMode,
   onClose,
   onSave,

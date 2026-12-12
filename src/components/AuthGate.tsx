@@ -1,6 +1,5 @@
 import React from 'react';
 import { AlertCircle, FileText, Loader2, ShieldCheck } from 'lucide-react';
-import { FIXED_WORKSPACE_NAME } from '../lib/types';
 
 interface AuthGateProps {
   loading: boolean;
@@ -26,7 +25,6 @@ export const AuthGate: React.FC<AuthGateProps> = ({
           </div>
           <div>
             <h1 className="text-headline-md text-on-surface leading-tight">BriefReady</h1>
-            <p className="text-label-md text-secondary-text">{FIXED_WORKSPACE_NAME}</p>
           </div>
         </div>
 

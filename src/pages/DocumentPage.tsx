@@ -3,7 +3,9 @@ import {
   AlertCircle,
   Check,
   Download,
+  ExternalLink,
   FileText,
+  HardDrive,
   Loader2,
   Plus,
   Printer,
@@ -17,10 +19,17 @@ import {
   generateProjectDocumentDraft,
   type GeneratedDocumentDraft,
 } from '../lib/documentGenerator';
-import { exportDocumentToDocx } from '../lib/exportDocx';
+import {
+  buildDocxBlob,
+  exportDocumentToDocx,
+  getDocxFileName,
+} from '../lib/exportDocx';
+import {
+  DriveApiError,
+  uploadDocxToGoogleDrive,
+} from '../lib/googleDrive';
 import {
   DEFAULT_WORKSPACE_SETTINGS,
-  VANCE_STUDIO_MEMBERS,
   type Project,
   type ProjectDocument,
   type Requirement,
@@ -39,6 +48,9 @@ interface DocumentPageProps {
   document: ProjectDocument;
   workspaceSettings?: WorkspaceSettings;
   members?: StudioMember[];
+  isGoogleSignedIn?: boolean;
+  getDriveAccessToken?: () => string | null;
+  onReconnectDrive?: () => Promise<string | null>;
   onUpdateDocument: (
     patch: Partial<
       Pick<ProjectDocument, 'overview' | 'scope' | 'timeline' | 'budget' | 'customNotes'>
@@ -56,16 +68,22 @@ export const DocumentPage: React.FC<DocumentPageProps> = ({
   requirements,
   document: projectDoc,
   workspaceSettings = DEFAULT_WORKSPACE_SETTINGS,
-  members = VANCE_STUDIO_MEMBERS,
+  members = [],
+  isGoogleSignedIn = false,
+  getDriveAccessToken,
+  onReconnectDrive,
   onUpdateDocument,
   onUpdateProject,
 }) => {
   const unresolvedLabel =
     workspaceSettings.unresolvedLabel.trim() || DEFAULT_WORKSPACE_SETTINGS.unresolvedLabel;
   const companyName =
-    workspaceSettings.companyName.trim() || DEFAULT_WORKSPACE_SETTINGS.companyName;
+    workspaceSettings.companyName.trim() ||
+    workspaceSettings.workspaceName.trim() ||
+    DEFAULT_WORKSPACE_SETTINGS.companyName;
   const footerText =
-    workspaceSettings.footerText.trim() || DEFAULT_WORKSPACE_SETTINGS.footerText;
+    workspaceSettings.footerText.trim() ||
+    `Prepared by ${companyName} · Requirements specification`;
 
   // Compute deterministic baseline from stored project data (never calls Gemini)
   const generatedBaseline = useMemo(
@@ -98,6 +116,16 @@ export const DocumentPage: React.FC<DocumentPageProps> = ({
   const [exportOpen, setExportOpen] = useState(false);
   const [selectedFormat, setSelectedFormat] = useState<'pdf' | 'docx'>('pdf');
   const [exporting, setExporting] = useState(false);
+
+  // Google Drive export state (isolated so failures never block local export)
+  const [driveSaving, setDriveSaving] = useState(false);
+  const [driveError, setDriveError] = useState<string | null>(null);
+  const [driveNeedsReconnect, setDriveNeedsReconnect] = useState(false);
+  const [driveReconnecting, setDriveReconnecting] = useState(false);
+  const [driveSavedResult, setDriveSavedResult] = useState<{
+    name: string;
+    webViewLink: string;
+  } | null>(null);
 
   // Re-sync draft whenever user switches projects or refreshes requirements without unsaved inline list overrides
   useEffect(() => {
@@ -243,6 +271,84 @@ export const DocumentPage: React.FC<DocumentPageProps> = ({
     }
   };
 
+  const runSaveToDriveWithToken = async (accessToken: string) => {
+    setDriveError(null);
+    setDriveNeedsReconnect(false);
+    setDriveSavedResult(null);
+    setDriveSaving(true);
+    try {
+      if (isStoreDirty) {
+        const ok = await persistDocumentFields();
+        if (!ok) {
+          setDriveSaving(false);
+          return;
+        }
+      }
+      const docxBlob = await buildDocxBlob(draft, workspaceSettings);
+      const fileName = getDocxFileName(draft);
+      const uploaded = await uploadDocxToGoogleDrive(accessToken, docxBlob, fileName);
+      setDriveSavedResult({
+        name: uploaded.name,
+        webViewLink: uploaded.webViewLink,
+      });
+    } catch (err) {
+      if (err instanceof DriveApiError) {
+        if (
+          err.code === 'token_missing' ||
+          err.code === 'token_expired' ||
+          err.code === 'forbidden'
+        ) {
+          setDriveNeedsReconnect(true);
+        }
+        setDriveError(err.message);
+      } else {
+        setDriveError(
+          err instanceof Error
+            ? err.message
+            : 'Could not save to Google Drive. Local download is still available.'
+        );
+      }
+    } finally {
+      setDriveSaving(false);
+    }
+  };
+
+  const handleSaveToDrive = async () => {
+    if (!isGoogleSignedIn) return;
+    setDriveError(null);
+    setDriveSavedResult(null);
+    const token = getDriveAccessToken?.() ?? null;
+    if (!token) {
+      setDriveNeedsReconnect(true);
+      setDriveError('Google Drive authorization is needed to save this DOCX.');
+      return;
+    }
+    await runSaveToDriveWithToken(token);
+  };
+
+  const handleReconnectAndSaveToDrive = async () => {
+    if (!onReconnectDrive) return;
+    setDriveReconnecting(true);
+    setDriveError(null);
+    try {
+      const freshToken = await onReconnectDrive();
+      if (!freshToken) {
+        setDriveNeedsReconnect(true);
+        setDriveError('Google Drive authorization was not granted. Please try again.');
+        return;
+      }
+      setDriveNeedsReconnect(false);
+      await runSaveToDriveWithToken(freshToken);
+    } catch (err) {
+      setDriveNeedsReconnect(true);
+      setDriveError(
+        err instanceof Error ? err.message : 'Could not reconnect Google Drive.'
+      );
+    } finally {
+      setDriveReconnecting(false);
+    }
+  };
+
   const scrollToSection = (id: string) => {
     setActiveOutlineId(id);
     const el = window.document.getElementById(id);
@@ -306,7 +412,12 @@ export const DocumentPage: React.FC<DocumentPageProps> = ({
 
           <button
             type="button"
-            onClick={() => setExportOpen(true)}
+            onClick={() => {
+              setDriveError(null);
+              setDriveNeedsReconnect(false);
+              setDriveSavedResult(null);
+              setExportOpen(true);
+            }}
             className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-md bg-primary text-on-primary text-label-md hover:bg-primary/90 transition-colors cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />
@@ -1076,6 +1187,76 @@ export const DocumentPage: React.FC<DocumentPageProps> = ({
                   </div>
                 </div>
               </label>
+
+              {/* Save to Google Drive (DOCX) */}
+              <div className="pt-3 mt-1 border-t border-outline space-y-2.5">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-label-lg text-on-surface">Google Drive</div>
+                    <div className="text-label-sm text-secondary-text">
+                      {isGoogleSignedIn
+                        ? 'Upload this DOCX directly to your Drive'
+                        : 'Sign in with Google to use Drive'}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={!isGoogleSignedIn || driveSaving || driveReconnecting || exporting}
+                    onClick={() => void handleSaveToDrive()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-outline-strong bg-surface text-label-md text-on-surface hover:bg-surface-secondary transition-colors cursor-pointer shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    {driveSaving ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-primary" />
+                        <span>Saving…</span>
+                      </>
+                    ) : (
+                      <>
+                        <HardDrive className="w-3.5 h-3.5 text-primary" />
+                        <span>Save to Google Drive</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+
+                {driveSavedResult && (
+                  <div className="flex items-center justify-between gap-3 p-3 rounded-md bg-confirmed-bg border border-confirmed/25 text-on-confirmed-bg text-body-sm">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Check className="w-4 h-4 text-confirmed shrink-0" />
+                      <span className="truncate">Saved {driveSavedResult.name}</span>
+                    </div>
+                    <a
+                      href={driveSavedResult.webViewLink}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-label-md text-primary font-medium hover:underline shrink-0"
+                    >
+                      <span>Open in Drive</span>
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    </a>
+                  </div>
+                )}
+
+                {driveError && (
+                  <div className="flex items-center justify-between gap-2.5 p-3 rounded-md bg-error-bg border border-error/25 text-on-error-bg text-body-sm">
+                    <div className="flex items-start gap-2 min-w-0">
+                      <AlertCircle className="w-4 h-4 text-error shrink-0 mt-0.5" />
+                      <span>{driveError}</span>
+                    </div>
+                    {driveNeedsReconnect && isGoogleSignedIn && (
+                      <button
+                        type="button"
+                        disabled={driveReconnecting}
+                        onClick={() => void handleReconnectAndSaveToDrive()}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-sm bg-surface border border-error/30 text-label-sm text-on-error-bg hover:bg-error-bg cursor-pointer shrink-0 disabled:opacity-50"
+                      >
+                        {driveReconnecting && <Loader2 className="w-3 h-3 animate-spin" />}
+                        <span>Reconnect</span>
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
             </div>
 
             <div className="px-6 py-4 border-t border-outline bg-surface-secondary/40 flex items-center justify-end gap-2.5">

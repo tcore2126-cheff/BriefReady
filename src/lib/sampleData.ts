@@ -14,9 +14,14 @@ import { generateSafeId } from './validation';
  * requirements, and an editable paper document so every screen can be tested
  * without Gemini calls.
  */
-export function createMeridianSampleBundle(workspaceMode: WorkspaceMode = 'company'): ProjectBundle {
+export function createMeridianSampleBundle(
+  workspaceMode: WorkspaceMode = 'company',
+  options?: { workspaceName?: string; ownerAssigneeId?: string }
+): ProjectBundle {
   const now = new Date().toISOString();
   const projectId = generateSafeId('proj_meridian');
+  const workspaceName = options?.workspaceName?.trim().slice(0, 80) || FIXED_WORKSPACE_NAME;
+  const ownerAssigneeId = options?.ownerAssigneeId || 'mem_elena';
 
   const srcWhatsappId = generateSafeId('src_wa');
   const srcPdfId = generateSafeId('src_pdf');
@@ -120,7 +125,7 @@ Our autumn collection arrives soon, so we need the store ready as soon as possib
       projectId,
       name: 'Other',
       order: 3,
-      assigneeId: workspaceMode === 'company' ? 'mem_elena' : null,
+      assigneeId: workspaceMode === 'company' ? ownerAssigneeId : null,
       createdAt: now,
       updatedAt: now,
     },
@@ -236,7 +241,7 @@ Our autumn collection arrives soon, so we need the store ready as soon as possib
       questionForClient:
         'What is the exact date your autumn collection arrives, and do you have a hard launch deadline?',
       sectionId: secOtherId,
-      assigneeId: workspaceMode === 'company' ? 'mem_elena' : null,
+      assigneeId: workspaceMode === 'company' ? ownerAssigneeId : null,
       origin: 'ai',
       reviewed: true,
       completed: false,
@@ -385,7 +390,7 @@ Our autumn collection arrives soon, so we need the store ready as soon as possib
   return {
     project: {
       id: projectId,
-      workspaceName: FIXED_WORKSPACE_NAME,
+      workspaceName,
       workspaceMode,
       name: 'Meridian Online Store',
       clientName: 'Meridian Home Goods',

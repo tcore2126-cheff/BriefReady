@@ -15,8 +15,8 @@ import {
 } from 'lucide-react';
 import { fetchGeminiHealth } from '../lib/api';
 import {
+  DEFAULT_WORKSPACE_NAME,
   DEFAULT_WORKSPACE_SETTINGS,
-  FIXED_WORKSPACE_NAME,
   type CurrencyCode,
   type DateFormatOption,
   type WorkspaceMode,
@@ -27,10 +27,10 @@ interface SettingsPageProps {
   workspaceMode: WorkspaceMode;
   onChangeWorkspaceMode: (mode: WorkspaceMode) => void;
   storageMode: 'firestore' | 'memory';
-  userDisplayName?: string;
-  userEmail?: string | null;
+  userDisplayName: string;
+  userEmail: string | null;
   settings?: WorkspaceSettings;
-  onSaveSettings?: (next: WorkspaceSettings) => void;
+  onSaveSettings?: (next: WorkspaceSettings) => Promise<void> | void;
 }
 
 const NAV_SECTIONS = [
@@ -45,14 +45,15 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   workspaceMode,
   onChangeWorkspaceMode,
   storageMode,
-  userDisplayName = 'Elena Vance',
-  userEmail = 'elena@vancestudio.co',
+  userDisplayName,
+  userEmail,
   settings = DEFAULT_WORKSPACE_SETTINGS,
   onSaveSettings,
 }) => {
   const [activeNav, setActiveNav] = useState<string>('settings-workspace');
 
   // Local editable form state
+  const [workspaceName, setWorkspaceName] = useState(settings.workspaceName);
   const [currency, setCurrency] = useState<CurrencyCode>(settings.currency);
   const [dateFormat, setDateFormat] = useState<DateFormatOption>(settings.dateFormat);
   const [defaultSections, setDefaultSections] = useState<string[]>(settings.defaultSections);
@@ -70,9 +71,12 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   >('loading');
   const [geminiReason, setGeminiReason] = useState<string | null>(null);
   const [geminiModel, setGeminiModel] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [savedToast, setSavedToast] = useState(false);
 
   useEffect(() => {
+    setWorkspaceName(settings.workspaceName);
     setCurrency(settings.currency);
     setDateFormat(settings.dateFormat);
     setDefaultSections(settings.defaultSections);
@@ -141,22 +145,48 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     setDefaultSections((prev) => prev.filter((_, i) => i !== idx));
   };
 
-  const handleSavePreferences = (e?: React.FormEvent) => {
+  const handleSavePreferences = async (e?: React.FormEvent) => {
     e?.preventDefault();
+    setSaveError(null);
+    const nextWorkspaceName =
+      workspaceName.trim().slice(0, 80) || settings.workspaceName || DEFAULT_WORKSPACE_NAME;
     const cleanedSections = defaultSections.map((s) => s.trim()).filter(Boolean);
+    const trimmedCompany = companyName.trim();
+    const nextCompanyName =
+      !trimmedCompany || trimmedCompany === settings.workspaceName
+        ? nextWorkspaceName
+        : trimmedCompany;
+    const trimmedFooter = footerText.trim();
+    const defaultPrevFooter = `Prepared by ${settings.workspaceName} · Requirements specification`;
+    const nextFooterText =
+      !trimmedFooter || trimmedFooter === defaultPrevFooter
+        ? `Prepared by ${nextWorkspaceName} · Requirements specification`
+        : trimmedFooter;
+
     const nextSettings: WorkspaceSettings = {
-      workspaceName: FIXED_WORKSPACE_NAME,
+      workspaceName: nextWorkspaceName,
       currency,
       dateFormat,
       defaultSections:
         cleanedSections.length > 0 ? cleanedSections : DEFAULT_WORKSPACE_SETTINGS.defaultSections,
-      companyName: companyName.trim() || FIXED_WORKSPACE_NAME,
+      companyName: nextCompanyName,
       unresolvedLabel: unresolvedLabel.trim() || 'To be confirmed',
-      footerText: footerText.trim() || DEFAULT_WORKSPACE_SETTINGS.footerText,
+      footerText: nextFooterText,
     };
-    onSaveSettings?.(nextSettings);
-    setSavedToast(true);
-    setTimeout(() => setSavedToast(false), 2400);
+
+    setSaving(true);
+    try {
+      await onSaveSettings?.(nextSettings);
+      setWorkspaceName(nextWorkspaceName);
+      setCompanyName(nextCompanyName);
+      setFooterText(nextFooterText);
+      setSavedToast(true);
+      setTimeout(() => setSavedToast(false), 2400);
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : 'Could not save settings.');
+    } finally {
+      setSaving(false);
+    }
   };
 
   const scrollToPanel = (id: string) => {
@@ -165,18 +195,27 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
+  const displayWorkspaceName =
+    workspaceName.trim() || settings.workspaceName || DEFAULT_WORKSPACE_NAME;
+
   return (
     <div className="flex-1 min-w-0 flex flex-col bg-background min-h-screen">
-      {/* Sticky Header with single Save button matching Stitch Settings___Vance_Studio.html */}
+      {/* Sticky Header with single Save button matching Stitch Settings design */}
       <header className="bg-surface border-b border-outline px-8 py-5 sticky top-0 z-20">
         <div className="max-w-[1040px] mx-auto flex items-center justify-between gap-4">
           <div>
             <h1 className="text-headline-lg text-on-surface">Settings</h1>
             <p className="text-body-sm text-on-surface-secondary mt-0.5">
-              Workspace configuration and document defaults for {FIXED_WORKSPACE_NAME}.
+              Workspace configuration and document defaults for {displayWorkspaceName}.
             </p>
           </div>
           <div className="flex items-center gap-3">
+            {saveError && (
+              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-sm bg-error-bg text-on-error-bg text-label-md">
+                <AlertCircle className="w-3.5 h-3.5 text-error" />
+                {saveError}
+              </span>
+            )}
             {savedToast && (
               <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-sm bg-confirmed-bg text-on-confirmed-bg text-label-md">
                 <Check className="w-3.5 h-3.5 text-confirmed" />
@@ -185,10 +224,12 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             )}
             <button
               type="button"
-              onClick={() => handleSavePreferences()}
-              className="px-4 py-2 rounded-md bg-primary text-on-primary text-label-lg hover:bg-primary/90 transition-colors cursor-pointer"
+              disabled={saving}
+              onClick={() => void handleSavePreferences()}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md bg-primary text-on-primary text-label-lg hover:bg-primary/90 transition-colors cursor-pointer disabled:opacity-60"
             >
-              Save
+              {saving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              <span>Save</span>
             </button>
           </div>
         </div>
@@ -273,14 +314,20 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
               <div className="grid grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-label-lg text-on-surface mb-1.5">
+                  <label
+                    htmlFor="settings-workspace-name"
+                    className="block text-label-lg text-on-surface mb-1.5"
+                  >
                     Workspace name
                   </label>
                   <input
+                    id="settings-workspace-name"
                     type="text"
-                    value={FIXED_WORKSPACE_NAME}
-                    readOnly
-                    className="w-full px-3 py-2 rounded-md bg-surface-secondary border border-outline text-body-md text-on-surface-secondary cursor-not-allowed"
+                    maxLength={80}
+                    value={workspaceName}
+                    onChange={(e) => setWorkspaceName(e.target.value)}
+                    placeholder={DEFAULT_WORKSPACE_NAME}
+                    className="w-full px-3 py-2 rounded-md bg-surface border border-outline-strong text-body-md text-on-surface focus:outline-none focus:border-primary"
                   />
                 </div>
 
@@ -553,7 +600,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     type="text"
                     value={companyName}
                     onChange={(e) => setCompanyName(e.target.value)}
-                    placeholder={FIXED_WORKSPACE_NAME}
+                    placeholder={displayWorkspaceName}
                     className="w-full px-3 py-2 rounded-md bg-surface border border-outline-strong text-body-md text-on-surface focus:outline-none focus:border-primary"
                   />
                 </div>
@@ -588,7 +635,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   type="text"
                   value={footerText}
                   onChange={(e) => setFooterText(e.target.value)}
-                  placeholder={`Prepared by ${FIXED_WORKSPACE_NAME} · Requirements specification`}
+                  placeholder={`Prepared by ${displayWorkspaceName} · Requirements specification`}
                   className="w-full px-3 py-2 rounded-md bg-surface border border-outline-strong text-body-md text-on-surface focus:outline-none focus:border-primary"
                 />
               </div>

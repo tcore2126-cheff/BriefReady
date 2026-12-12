@@ -2,14 +2,21 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { generateProjectDocumentDraft } from './documentGenerator';
 import { createMeridianSampleBundle } from './sampleData';
-import type { ProjectBundle } from './types';
+import {
+  SAMPLE_TEAMMATES,
+  buildDemoWorkspaceProfile,
+  buildNewUserWorkspaceProfile,
+  VANCE_STUDIO_MEMBERS,
+  type ProjectBundle,
+} from './types';
+import { sanitizeWorkspaceSettings } from './validation';
 
 function createEmptyBundle(): ProjectBundle {
   const now = '2026-01-01T00:00:00.000Z';
   return {
     project: {
       id: 'proj_empty',
-      workspaceName: 'Vance Studio',
+      workspaceName: 'My Workspace',
       workspaceMode: 'company',
       name: 'Atelier Portfolio',
       clientName: '',
@@ -45,7 +52,7 @@ function createEmptyBundle(): ProjectBundle {
 describe('generateProjectDocumentDraft (deterministic)', () => {
   it('populates Confirmed requirements strictly with category=confirmed and source citations', () => {
     const bundle = createMeridianSampleBundle('company');
-    const draft = generateProjectDocumentDraft(bundle);
+    const draft = generateProjectDocumentDraft({ ...bundle, members: VANCE_STUDIO_MEMBERS });
 
     assert.equal(draft.confirmedRequirements.length, 3);
     assert.ok(
@@ -61,7 +68,7 @@ describe('generateProjectDocumentDraft (deterministic)', () => {
 
   it('marks empty sections (or sections with only unclear items) as "To be confirmed" in Role-based deliverables', () => {
     const bundle = createMeridianSampleBundle('company');
-    const draft = generateProjectDocumentDraft(bundle);
+    const draft = generateProjectDocumentDraft({ ...bundle, members: VANCE_STUDIO_MEMBERS });
 
     const designer = draft.roleDeliverables.find((d) => d.sectionName === 'Designer');
     const frontend = draft.roleDeliverables.find((d) => d.sectionName === 'Frontend');
@@ -89,8 +96,35 @@ describe('generateProjectDocumentDraft (deterministic)', () => {
 
   it('hides assignee names in Freelancer workspaces', () => {
     const bundle = createMeridianSampleBundle('freelancer');
-    const draft = generateProjectDocumentDraft(bundle);
+    const draft = generateProjectDocumentDraft({ ...bundle, members: VANCE_STUDIO_MEMBERS });
     assert.ok(draft.roleDeliverables.every((d) => d.assigneeName === null));
+  });
+
+  it('does not leak Vance Studio or Elena defaults into a new signed-in user profile', () => {
+    const profile = buildNewUserWorkspaceProfile({
+      uid: 'uid_account_b',
+      displayName: 'Maya Chen',
+      email: 'maya@chenstudio.io',
+    });
+    assert.equal(profile.workspaceName, "Maya's Workspace");
+    assert.equal(profile.settings.companyName, "Maya's Workspace");
+    assert.ok(profile.settings.footerText.includes("Maya's Workspace"));
+    assert.equal(profile.teamMembers.length, 1);
+    assert.equal(profile.teamMembers[0].name, 'Maya Chen');
+    assert.equal(profile.teamMembers[0].email, 'maya@chenstudio.io');
+    assert.equal(profile.teamMembers[0].initials, 'MC');
+    assert.equal(profile.teamMembers[0].role, 'Owner');
+    assert.equal(profile.teamMembers[0].isCollector, true);
+
+    const bundle = createEmptyBundle();
+    const draft = generateProjectDocumentDraft({
+      ...bundle,
+      settings: profile.settings,
+      members: profile.teamMembers,
+    });
+    // mem_priya is NOT in Maya's team, so assigneeName must be null (no Vance Studio fallback)
+    const designer = draft.roleDeliverables.find((d) => d.sectionName === 'Designer');
+    assert.equal(designer?.assigneeName, null);
   });
 
   it('keeps Scope starting with "Requirements confirmed so far cover" and never uses "initial release"', () => {
@@ -178,3 +212,68 @@ describe('generateProjectDocumentDraft (deterministic)', () => {
     assert.equal(bytes[3], 0x04);
   });
 });
+
+describe('Per-account workspace profile isolation', () => {
+  it('generates distinct default profiles per Google account with My Workspace fallback', () => {
+    const accountA = buildNewUserWorkspaceProfile({
+      uid: 'uid_account_a',
+      displayName: 'Alex Rivera',
+      email: 'alex@northstar.design',
+    });
+    const accountB = buildNewUserWorkspaceProfile({
+      uid: 'uid_account_b',
+      displayName: null,
+      email: 'jordan@atelier.dev',
+    });
+
+    assert.equal(accountA.workspaceName, "Alex's Workspace");
+    assert.equal(accountA.settings.companyName, "Alex's Workspace");
+    assert.equal(accountA.teamMembers.length, 1);
+    assert.equal(accountA.teamMembers[0].name, 'Alex Rivera');
+    assert.equal(accountA.teamMembers[0].email, 'alex@northstar.design');
+    assert.equal(accountA.teamMembers[0].initials, 'AR');
+    assert.equal(accountA.teamMembers[0].isSample, false);
+
+    assert.equal(accountB.workspaceName, 'My Workspace');
+    assert.equal(accountB.settings.companyName, 'My Workspace');
+    assert.equal(accountB.teamMembers.length, 1);
+    assert.equal(accountB.teamMembers[0].name, 'jordan');
+    assert.equal(accountB.teamMembers[0].email, 'jordan@atelier.dev');
+    assert.notEqual(accountA.ownerId, accountB.ownerId);
+    assert.ok(!JSON.stringify(accountA).includes('Vance'));
+    assert.ok(!JSON.stringify(accountA).includes('Elena'));
+    assert.ok(!JSON.stringify(accountB).includes('Vance'));
+    assert.ok(!JSON.stringify(accountB).includes('Elena'));
+  });
+
+  it('marks sample teammates with isSample=true and binds sample bundle to the signed-in owner', () => {
+    assert.equal(SAMPLE_TEAMMATES.length, 4);
+    assert.ok(SAMPLE_TEAMMATES.every((m) => m.isSample === true));
+    assert.ok(SAMPLE_TEAMMATES.every((m) => !m.name.includes('Elena')));
+
+    const bundle = createMeridianSampleBundle('company', {
+      workspaceName: "Alex's Workspace",
+      ownerAssigneeId: 'mem_owner',
+    });
+    assert.equal(bundle.project.workspaceName, "Alex's Workspace");
+    const otherSection = bundle.sections.find((s) => s.name === 'Other');
+    assert.equal(otherSection?.assigneeId, 'mem_owner');
+    const asapReq = bundle.requirements.find((r) => r.title === 'Ready as soon as possible');
+    assert.equal(asapReq?.assigneeId, 'mem_owner');
+  });
+
+  it('keeps Vance Studio demo profile strictly for in-memory sessions and sanitizes workspace updates', () => {
+    const demo = buildDemoWorkspaceProfile();
+    assert.equal(demo.workspaceName, 'Vance Studio');
+    assert.equal(demo.teamMembers.length, 5);
+
+    const sanitized = sanitizeWorkspaceSettings({
+      ...demo.settings,
+      workspaceName: '  Studio Beta  ',
+      companyName: '  Studio Beta LLC  ',
+    });
+    assert.equal(sanitized.workspaceName, 'Studio Beta');
+    assert.equal(sanitized.companyName, 'Studio Beta LLC');
+  });
+});
+

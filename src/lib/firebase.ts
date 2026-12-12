@@ -1,7 +1,22 @@
 import { initializeApp, type FirebaseApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider, type Auth } from 'firebase/auth';
+import {
+  getAuth,
+  GoogleAuthProvider,
+  signInWithPopup,
+  type Auth,
+  type User,
+} from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore, type Firestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
+
+/**
+ * Least-privilege Google Workspace scopes required for Google Picker + Drive file import/export.
+ * Both drive.file and drive.metadata.readonly are required together for Google Picker.
+ */
+export const GOOGLE_DRIVE_SCOPES = [
+  'https://www.googleapis.com/auth/drive.file',
+  'https://www.googleapis.com/auth/drive.metadata.readonly',
+] as const;
 
 export enum OperationType {
   CREATE = 'create',
@@ -35,11 +50,18 @@ let auth: Auth | null = null;
 let googleProvider: GoogleAuthProvider | null = null;
 let firebaseInitError: string | null = null;
 
+// In-memory only OAuth access token cache (never stored in localStorage/sessionStorage)
+let cachedDriveAccessToken: string | null = null;
+let cachedDriveTokenUid: string | null = null;
+
 try {
   app = initializeApp(firebaseConfig);
   db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
   auth = getAuth(app);
   googleProvider = new GoogleAuthProvider();
+  for (const scope of GOOGLE_DRIVE_SCOPES) {
+    googleProvider.addScope(scope);
+  }
   googleProvider.setCustomParameters({ prompt: 'select_account' });
 } catch (err) {
   firebaseInitError = err instanceof Error ? err.message : 'Failed to initialize Firebase.';
@@ -49,6 +71,44 @@ export { app, auth, db, firebaseInitError, googleProvider };
 
 export function isFirebaseReady(): boolean {
   return Boolean(app && db && auth && !firebaseInitError);
+}
+
+export function getGoogleDriveAccessToken(): string | null {
+  const currentUid = auth?.currentUser?.uid ?? null;
+  if (!currentUid || !cachedDriveAccessToken || cachedDriveTokenUid !== currentUid) {
+    return null;
+  }
+  return cachedDriveAccessToken;
+}
+
+export function clearGoogleDriveAccessToken(): void {
+  cachedDriveAccessToken = null;
+  cachedDriveTokenUid = null;
+}
+
+export function syncDriveTokenWithUser(user: User | null): void {
+  if (!user || (cachedDriveTokenUid && cachedDriveTokenUid !== user.uid)) {
+    clearGoogleDriveAccessToken();
+  }
+}
+
+export async function signInWithGoogleDrive(): Promise<{
+  user: User;
+  accessToken: string | null;
+}> {
+  if (!auth || !googleProvider) {
+    throw new Error('Firebase Authentication is not configured.');
+  }
+  const result = await signInWithPopup(auth, googleProvider);
+  const credential = GoogleAuthProvider.credentialFromResult(result);
+  const accessToken = credential?.accessToken ?? null;
+  if (accessToken) {
+    cachedDriveAccessToken = accessToken;
+    cachedDriveTokenUid = result.user.uid;
+  } else {
+    clearGoogleDriveAccessToken();
+  }
+  return { user: result.user, accessToken };
 }
 
 export function handleFirestoreError(

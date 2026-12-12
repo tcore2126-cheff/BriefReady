@@ -11,13 +11,14 @@ import {
   Users,
 } from 'lucide-react';
 import {
-  FIXED_WORKSPACE_NAME,
+  computeInitials,
   type AppRoute,
   type WorkspaceMode,
 } from '../lib/types';
 
 interface SidebarProps {
   activeRoute: AppRoute;
+  workspaceName: string;
   workspaceMode: WorkspaceMode;
   onChangeWorkspaceMode: (mode: WorkspaceMode) => void;
   onNavigate: (route: AppRoute) => void;
@@ -30,6 +31,7 @@ interface SidebarProps {
 
 export const Sidebar: React.FC<SidebarProps> = ({
   activeRoute,
+  workspaceName,
   workspaceMode,
   onChangeWorkspaceMode,
   onNavigate,
@@ -78,7 +80,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <span className="text-title-lg text-on-surface tracking-tight">BriefReady</span>
         </div>
 
-        {/* Fixed Workspace Switcher (Vance Studio · Company / Freelancer mode) */}
+        {/* Workspace Switcher (Company / Freelancer mode) */}
         <div className="px-3 pt-4 pb-2 relative">
           <button
             type="button"
@@ -87,10 +89,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
           >
             <div className="flex items-center gap-2.5 min-w-0">
               <div className="w-7 h-7 rounded-sm bg-primary-container text-on-primary-container flex items-center justify-center text-label-md font-semibold shrink-0">
-                VS
+                {computeInitials(workspaceName, 'WS')}
               </div>
               <div className="min-w-0">
-                <div className="text-title-md text-on-surface truncate">{FIXED_WORKSPACE_NAME}</div>
+                <div className="text-title-md text-on-surface truncate">{workspaceName}</div>
                 <div className="text-label-sm text-secondary-text capitalize">
                   {workspaceMode === 'company' ? 'Company workspace' : 'Freelancer workspace'}
                 </div>
@@ -121,14 +123,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   }}
                   className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-sm hover:bg-surface-secondary text-left cursor-pointer transition-colors"
                 >
-                  <div className="flex items-center gap-2">
-                    <Building2 className="w-4 h-4 text-primary" />
-                    <div>
-                      <div className="text-label-lg text-on-surface">{FIXED_WORKSPACE_NAME}</div>
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Building2 className="w-4 h-4 text-primary shrink-0" />
+                    <div className="min-w-0">
+                      <div className="text-label-lg text-on-surface truncate">{workspaceName}</div>
                       <div className="text-label-sm text-secondary-text">Company · Team & assignees</div>
                     </div>
                   </div>
-                  {workspaceMode === 'company' && <Check className="w-4 h-4 text-primary" />}
+                  {workspaceMode === 'company' && <Check className="w-4 h-4 text-primary shrink-0" />}
                 </button>
                 <button
                   type="button"
@@ -138,14 +140,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   }}
                   className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-sm hover:bg-surface-secondary text-left cursor-pointer transition-colors"
                 >
-                  <div className="flex items-center gap-2">
-                    <User className="w-4 h-4 text-primary" />
-                    <div>
-                      <div className="text-label-lg text-on-surface">{FIXED_WORKSPACE_NAME}</div>
+                  <div className="flex items-center gap-2 min-w-0">
+                    <User className="w-4 h-4 text-primary shrink-0" />
+                    <div className="min-w-0">
+                      <div className="text-label-lg text-on-surface truncate">{workspaceName}</div>
                       <div className="text-label-sm text-secondary-text">Freelancer · Solo workflow</div>
                     </div>
                   </div>
-                  {workspaceMode === 'freelancer' && <Check className="w-4 h-4 text-primary" />}
+                  {workspaceMode === 'freelancer' && <Check className="w-4 h-4 text-primary shrink-0" />}
                 </button>
               </div>
             </>
@@ -184,17 +186,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <div className="flex items-center justify-between gap-2 px-2 py-2 rounded-md">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-8 h-8 rounded-full bg-surface-secondary border border-outline flex items-center justify-center text-label-md font-semibold text-on-surface shrink-0">
-              {userDisplayName
-                .split(' ')
-                .map((p) => p[0])
-                .join('')
-                .slice(0, 2)
-                .toUpperCase()}
+              {computeInitials(userDisplayName, 'AC')}
             </div>
             <div className="min-w-0">
               <div className="text-label-lg text-on-surface truncate">{userDisplayName}</div>
               <div className="text-label-sm text-secondary-text truncate">
-                {userEmail ?? (storageMode === 'memory' ? 'In-memory session' : 'Vance Studio')}
+                {userEmail ?? (storageMode === 'memory' ? 'In-memory session' : workspaceName)}
               </div>
             </div>
           </div>

@@ -14,10 +14,9 @@ import {
   X,
 } from 'lucide-react';
 import {
-  FIXED_WORKSPACE_NAME,
-  VANCE_STUDIO_MEMBERS,
   type CreateProjectInput,
   type Project,
+  type StudioMember,
   type WorkspaceMode,
 } from '../lib/types';
 import { validateProjectInput } from '../lib/validation';
@@ -26,7 +25,9 @@ interface DashboardPageProps {
   projects: Project[];
   loading: boolean;
   error: string | null;
+  workspaceName: string;
   workspaceMode: WorkspaceMode;
+  members?: StudioMember[];
   onOpenProject: (projectId: string) => void;
   onCreateProject: (input: CreateProjectInput) => Promise<void>;
   onLoadSampleProject: () => Promise<void>;
@@ -38,7 +39,9 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   projects,
   loading,
   error,
+  workspaceName,
   workspaceMode,
+  members = [],
   onOpenProject,
   onCreateProject,
   onLoadSampleProject,
@@ -57,8 +60,8 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   const [clientName, setClientName] = useState('');
   const [description, setDescription] = useState('');
   const [dialogMode, setDialogMode] = useState<WorkspaceMode>(workspaceMode);
-  const [selectedTeamIds, setSelectedTeamIds] = useState<string[]>(
-    VANCE_STUDIO_MEMBERS.map((m) => m.id)
+  const [selectedTeamIds, setSelectedTeamIds] = useState<string[]>(() =>
+    members.map((m) => m.id)
   );
   const [creating, setCreating] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -79,7 +82,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     setClientName('');
     setDescription('');
     setDialogMode(workspaceMode);
-    setSelectedTeamIds(VANCE_STUDIO_MEMBERS.map((m) => m.id));
+    setSelectedTeamIds(members.map((m) => m.id));
     setFormError(null);
     setNewProjectOpen(true);
   };
@@ -161,7 +164,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           <div>
             <h1 className="text-headline-lg text-on-surface">Projects</h1>
             <p className="text-body-sm text-on-surface-secondary mt-1">
-              {FIXED_WORKSPACE_NAME} · Turn scattered client inputs into structured, human-verified
+              {workspaceName} · Turn scattered client inputs into structured, human-verified
               requirements.
             </p>
           </div>
@@ -389,7 +392,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                   New project
                 </h2>
                 <p className="text-body-sm text-secondary-text">
-                  Workspace: {FIXED_WORKSPACE_NAME}
+                  Workspace: {workspaceName}
                 </p>
               </div>
               <button
@@ -496,7 +499,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                     </span>
                   </div>
                   <div className="grid grid-cols-2 gap-2">
-                    {VANCE_STUDIO_MEMBERS.map((member) => {
+                    {members.map((member) => {
                       const checked = selectedTeamIds.includes(member.id);
                       return (
                         <label
